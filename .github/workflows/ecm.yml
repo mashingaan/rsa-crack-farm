@@ -15,22 +15,21 @@ on:
       b2:
         description: "ECM stage-2 bound (empty = auto)"
         default: "1e11"
-      njobs:
-        description: "parallel jobs, 4 curves each (budget: ~150 min/job at B1=1e8)"
-        default: "4"
+      jobs:
+        description: "comma list of matrix job indices to run, e.g. 1,2,3,4 (4 curves each)"
+        default: "1,2,3,4"
       mode:
         description: "ecm (sigma-controlled) or pp1 (P+1, random curves; ignores seed/b2)"
         default: "ecm"
 
 jobs:
   ecm:
-    if: matrix.job <= fromJSON(github.event.inputs.njobs)
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
-        job: [1, 2, 3, 4, 5, 6]
+        job: ${{ fromJSON(format('[{0}]', github.event.inputs.jobs)) }}
     steps:
       - uses: actions/checkout@v4
 
