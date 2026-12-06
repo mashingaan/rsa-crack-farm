@@ -33,18 +33,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: install deps
+      - name: install gmp-ecm (apt; same package family as the local 7.0.4)
         run: |
           sudo apt-get update -y -qq
-          sudo apt-get install -y -qq libgmp-dev autoconf
-
-      - name: build gmp-ecm
-        run: |
-          git clone --depth 1 https://github.com/sethtroisi/gmp-ecm.git
-          cd gmp-ecm
-          (./configure --prefix="$HOME/ecm-install" || { sh autogen.sh && ./configure --prefix="$HOME/ecm-install"; }) 
-          make -j"$(nproc)"
-          echo "ECM=$PWD/ecm" >> "$GITHUB_ENV"
+          sudo apt-get install -y -qq ecm libgmp-dev
+          command -v ecm
+          ecm 2>&1 | head -3 || true
+          echo "ECM=$(command -v ecm)" >> "$GITHUB_ENV"
 
       - name: run 4 curves in parallel
         env:
