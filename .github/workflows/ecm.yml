@@ -1,0 +1,91 @@
+name: ecm-farm
+
+on:
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "sigma seed, distinct per wave (2,3,4...)"
+        default: "2"
+      nfile:
+        description: "which number: n_w.txt or n_p.txt"
+        default: "n_w.txt"
+      b1:
+        description: "ECM stage-1 bound"
+        default: "1e8"
+      b2:
+        description: "ECM stage-2 bound (empty = auto)"
+        default: "1e11"
+      njobs:
+        description: "parallel jobs, 4 curves each (budget: ~150 min/job at B1=1e8)"
+        default: "4"
+      mode:
+        description: "ecm (sigma-controlled) or pp1 (P+1, random curves; ignores seed/b2)"
+        default: "ecm"
+
+jobs:
+  ecm:
+    if: matrix.job <= fromJSON(github.event.inputs.njobs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install deps
+        run: |
+          sudo apt-get update -y -qq
+          sudo apt-get install -y -qq libgmp-dev autoconf
+
+      - name: build gmp-ecm
+        run: |
+          git clone --depth 1 https://github.com/sethtroisi/gmp-ecm.git
+          cd gmp-ecm
+          (./configure --prefix="$HOME/ecm-install" || { sh autogen.sh && ./configure --prefix="$HOME/ecm-install"; }) 
+          make -j"$(nproc)"
+          echo "ECM=$PWD/ecm" >> "$GITHUB_ENV"
+
+      - name: run 4 curves in parallel
+        env:
+          SEED: ${{ github.event.inputs.seed }}
+          NFILE: ${{ github.event.inputs.nfile }}
+          B1: ${{ github.event.inputs.b1 }}
+          B2: ${{ github.event.inputs.b2 }}
+          JOB: ${{ matrix.job }}
+          MODE: ${{ github.event.inputs.mode }}
+        run: |
+          echo "N = $(head -c 40 "$NFILE")... ($(wc -c < "$NFILE") bytes)"
+          for lane in 1 2 3 4; do
+            if [ "$MODE" = "pp1" ]; then
+              echo "launching P+1 curve b1=$B1 (random sigma)"
+              "$ECM" -pp1 "$B1" < "$NFILE" > "c_${JOB}_${lane}.log" 2>&1 &
+            else
+              S=$(( SEED * 10000000 + JOB * 100 + lane ))
+              echo "launching curve sigma=$S b1=$B1 b2=${B2:-auto}"
+              "$ECM" -c 1 -sigma "$S" "$B1" ${B2:+"$B2"} < "$NFILE" > "c_${S}.log" 2>&1 &
+            fi
+          done
+          wait
+          echo "== curve exits done =="
+          ls -la c_*.log
+
+      - name: collect results
+        if: always()
+        run: |
+          {
+            echo "## ECM wave: seed=${{ github.event.inputs.seed }} n=${{ github.event.inputs.nfile }} B1=${{ github.event.inputs.b1 }} B2=${{ github.event.inputs.b2 }}"
+            echo '```'
+            for f in c_*.log; do
+              [ -e "$f" ] || continue
+              if grep -qi "factor" "$f"; then
+                echo "### HIT in $f"
+                grep -i -B1 -A3 "factor" "$f" | head -12
+              else
+                echo "--- $f: no factor ($(tail -1 "$f" | head -c 100))"
+              fi
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY" 2>/dev/null | head -40
