@@ -33,19 +33,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: build gmp-ecm 7.0.4 (exact version parity with the local binary)
+      - name: install gmp-ecm 7.0.4 (debs committed in-repo = exact local binaries)
         run: |
           sudo apt-get update -y -qq
-          sudo apt-get install -y -qq autoconf automake libtool libgmp-dev
-          git clone --depth 1 --branch 7.0.4 https://github.com/sethtroisi/gmp-ecm.git
-          cd gmp-ecm
-          [ -f configure ] || autoreconf -i
-          ./configure --prefix="$HOME/ecm-install"
-          make -j"$(nproc)"
-          make install
-          "$HOME/ecm-install/bin/ecm" 2>&1 | head -2 || true
-          echo "ECM=$HOME/ecm-install/bin/ecm" >> "$GITHUB_ENV"
-          echo "LD_LIBRARY_PATH=$HOME/ecm-install/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          sudo apt-get install -y -qq libgmp-dev
+          dpkg -x debs/gmp-ecm_7.0.4+ds-6_amd64.deb "$HOME/ecmdeb"
+          dpkg -x debs/libecm1_7.0.4+ds-6_amd64.deb "$HOME/ecmdeb"
+          echo "ECM=$HOME/ecmdeb/usr/bin/ecm" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$HOME/ecmdeb/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          export LD_LIBRARY_PATH="$HOME/ecmdeb/usr/lib/x86_64-linux-gnu"
+          echo 1234567890 | "$ECM" -c 1 -sigma 7 100000 > /tmp/smoke.log 2>&1 || { cat /tmp/smoke.log; exit 1; }
+          grep -i factor /tmp/smoke.log || { cat /tmp/smoke.log; exit 1; }
+          echo "smoke curve OK"
 
       - name: run 4 curves in parallel
         env:

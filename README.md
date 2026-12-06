@@ -9,6 +9,9 @@ and Proton VPN), run as GitHub Actions jobs so the local 12-core box stays
 - `.github/workflows/ecm.yml` — GMP-ECM wave runner: 4 independent curves
   per job on a 4-vCPU runner; a curve is a stateless lottery ticket
   (N, sigma, B1, B2) — a hit anywhere ends the race immediately.
+- `debs/` — gmp-ecm 7.0.4 + libecm1 Ubuntu debs, committed so every job
+  `dpkg -x`s the exact binaries the local ECM chain uses (no toolchain,
+  no network fetch, plus a smoke curve before the real work).
 
 Dispatch: **Actions → ecm-farm → Run workflow**; `seed` must be distinct
 per wave (it multiplies into every sigma).
