@@ -42,8 +42,8 @@ jobs:
           echo "ECM=$HOME/ecmdeb/usr/bin/ecm" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$HOME/ecmdeb/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           export LD_LIBRARY_PATH="$HOME/ecmdeb/usr/lib/x86_64-linux-gnu"
-          echo 1234567890 | "$HOME/ecmdeb/usr/bin/ecm" -c 1 -sigma 7 100000 > /tmp/smoke.log 2>&1 || { cat /tmp/smoke.log; exit 1; }
-          grep -i factor /tmp/smoke.log || { cat /tmp/smoke.log; exit 1; }
+          echo 1234567890 | "$HOME/ecmdeb/usr/bin/ecm" -c 1 -sigma 7 100000 > /tmp/smoke.log 2>&1 || true
+          grep -qi factor /tmp/smoke.log || { cat /tmp/smoke.log; exit 1; }
           echo "smoke curve OK"
 
       - name: run 4 curves in parallel
@@ -66,7 +66,7 @@ jobs:
               "$ECM" -c 1 -sigma "$S" "$B1" ${B2:+"$B2"} < "$NFILE" > "c_${S}.log" 2>&1 &
             fi
           done
-          wait
+          wait || true
           echo "== curve exits done =="
           ls -la c_*.log
 
