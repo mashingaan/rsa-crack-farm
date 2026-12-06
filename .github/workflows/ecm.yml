@@ -33,13 +33,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: install gmp-ecm (apt; same package family as the local 7.0.4)
+      - name: build gmp-ecm 7.0.4 (exact version parity with the local binary)
         run: |
           sudo apt-get update -y -qq
-          sudo apt-get install -y -qq ecm libgmp-dev
-          command -v ecm
-          ecm 2>&1 | head -3 || true
-          echo "ECM=$(command -v ecm)" >> "$GITHUB_ENV"
+          sudo apt-get install -y -qq autoconf automake libtool libgmp-dev
+          git clone --depth 1 --branch 7.0.4 https://github.com/sethtroisi/gmp-ecm.git
+          cd gmp-ecm
+          [ -f configure ] || autoreconf -i
+          ./configure --prefix="$HOME/ecm-install"
+          make -j"$(nproc)"
+          make install
+          "$HOME/ecm-install/bin/ecm" 2>&1 | head -2 || true
+          echo "ECM=$HOME/ecm-install/bin/ecm" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$HOME/ecm-install/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
 
       - name: run 4 curves in parallel
         env:
