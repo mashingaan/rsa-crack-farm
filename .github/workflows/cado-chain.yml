@@ -38,8 +38,10 @@ jobs:
         id: buildcache
         uses: actions/cache@v4
         with:
-          path: ~/cado-build
-          key: cado-build-692ecb7-v2
+          path: |
+            ~/cado-src
+            ~/cado-build
+          key: cado-build-692ecb7-v3
 
       - name: build cado (cycle-1 cost)
         if: steps.buildcache.outputs.cache-hit != 'true'
@@ -53,15 +55,23 @@ jobs:
           cmake "$HOME/cado-src" -DCMAKE_BUILD_TYPE=Release > /tmp/cmake.log 2>&1 || { tail -30 /tmp/cmake.log; exit 1; }
           make -j"$(nproc)" > /tmp/make.log 2>&1 || { tail -40 /tmp/make.log; exit 1; }
           test -f cado-nfs.py && echo "BUILD OK"
+          rm -rf "$HOME/cado-src/.git"
+
+      - name: verify cado build (pathdetect prereqs)
+        run: |
+          test -f "$HOME/cado-build/source-location.txt" || { echo "FATAL: source-location.txt missing in ~/cado-build"; exit 1; }
+          SRC="$(cat "$HOME/cado-build/source-location.txt")"
+          test -d "$SRC/scripts/cadofactor" || { echo "FATAL: source tree gone at $SRC (no scripts/cadofactor)"; exit 1; }
+          echo "PATHDETECT OK: source=$SRC"
 
       - name: restore workdir snapshot
         id: snapcache
         uses: actions/cache@v4
         with:
           path: workdir
-          key: cado-snap-${{ github.event.inputs.chain }}-${{ github.run_number }}
+          key: cado-snap2-${{ github.event.inputs.chain }}-${{ github.run_number }}
           restore-keys: |
-            cado-snap-${{ github.event.inputs.chain }}-
+            cado-snap2-${{ github.event.inputs.chain }}-
 
       - name: seed workdir from repo (cycle 1)
         if: steps.snapcache.outputs.cache-hit != 'true'
@@ -85,7 +95,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: workdir
-          key: cado-snap-${{ github.event.inputs.chain }}-${{ github.run_number }}
+          key: cado-snap2-${{ github.event.inputs.chain }}-${{ github.run_number }}
 
       - name: self-dispatch next cycle
         if: ${{ !cancelled() && github.event.inputs.stop != 'true' }}
