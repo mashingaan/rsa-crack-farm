@@ -45,7 +45,8 @@ jobs:
           # the chain — never two cado processes on one number.
           live=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow cado-chain.yml \
                    --limit 60 --json status 2>/dev/null \
-                   | grep -c '"status":"\(in_progress\|queued\|requested\|waiting\|pending\)"' || true)
+                   | grep -o '"status":"\(in_progress\|queued\|requested\|waiting\|pending\)"' \
+                   | wc -l || true)
           echo "live cado-chain runs: ${live:-0}"
           if [ "${live:-0}" -ge 2 ]; then
             echo "both chains alive — watchdog idle"

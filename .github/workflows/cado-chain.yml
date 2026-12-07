@@ -1,5 +1,7 @@
 name: cado-chain
 
+run-name: cado-chain ${{ inputs.chain }} cycle ${{ inputs.cycle }}
+
 on:
   workflow_dispatch:
     inputs:
