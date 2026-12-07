@@ -1,0 +1,60 @@
+###########################################################################
+#     Parameter file for Cado-NFS — our 617-digit challenge size
+###########################################################################
+# Based on params.c320 (experimental, RSA-768-optimized) scaled up for
+# c615: bigger sieving range, bigger lp bounds.
+
+name = c615
+
+###########################################################################
+# Polynomial selection
+###########################################################################
+
+tasks.polyselect.degree = 6
+
+tasks.polyselect.P = 10000000
+tasks.polyselect.admax = 3e8
+tasks.polyselect.adrange = 5e3
+tasks.polyselect.incr = 60
+tasks.polyselect.nq = 1296 # this is 6^4
+tasks.polyselect.nrkeep = 100
+tasks.wutimeout = 24000 # required for rootsieve in degree 6
+
+###########################################################################
+# Sieve
+###########################################################################
+
+tasks.lim0 = 5000000000
+tasks.lim1 = 10000000000
+tasks.lpb0 = 40
+tasks.lpb1 = 41
+tasks.sieve.mfb0 = 70
+tasks.sieve.mfb1 = 120
+tasks.sieve.ncurves0 = 30
+tasks.sieve.ncurves1 = 30
+tasks.I = 16
+
+tasks.qmin = 4000000000
+
+tasks.sieve.qrange = 20000
+
+###########################################################################
+# Filtering
+###########################################################################
+
+tasks.filter.purge.keep = 160
+tasks.filter.target_density = 170.0
+
+###########################################################################
+# Linear algebra
+###########################################################################
+
+tasks.linalg.bwc.interleaving = 0
+tasks.linalg.m = 64
+tasks.linalg.n = 64
+
+###########################################################################
+# Characters
+###########################################################################
+
+tasks.linalg.characters.nchar = 50

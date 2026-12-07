@@ -66,6 +66,8 @@ jobs:
         run: |
           test -f "$HOME/cado-build/source-location.txt" || { echo "FATAL: source-location.txt missing in ~/cado-build"; exit 1; }
           SRC="$(cat "$HOME/cado-build/source-location.txt")"
+          mkdir -p "$SRC/parameters/factor"
+          cp "$GITHUB_WORKSPACE/cado/params.c615" "$SRC/parameters/factor/params.c615"
           echo "== source tree state: $SRC =="
           ls "$SRC" | head -40 || true
           echo "== parameters/factor =="
@@ -73,6 +75,7 @@ jobs:
           ls "$SRC/parameters/factor" 2>/dev/null | wc -l || true
           test -d "$SRC/scripts/cadofactor" || { echo "FATAL: source tree gone at $SRC (no scripts/cadofactor)"; exit 1; }
           test -d "$SRC/parameters/factor" || { echo "FATAL: source tree at $SRC has no parameters/factor"; exit 1; }
+          test -f "$SRC/parameters/factor/params.c615" || { echo "FATAL: params.c615 not in place"; exit 1; }
           echo "PATHDETECT OK: source=$SRC"
 
       - name: restore workdir snapshot
