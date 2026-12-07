@@ -43,12 +43,17 @@ jobs:
             ~/cado-build
           key: cado-build-692ecb7-v3
 
+      - name: install python deps (always — build step is cached away)
+        run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq python3-flask python3-requests >/dev/null 2>&1 || true
+          python3 -c "import sqlite3, flask, requests" || pip3 install --break-system-packages -q flask requests
+
       - name: build cado (cycle-1 cost)
         if: steps.buildcache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libgmp-dev libmpfr-dev python3-flask python3-requests
-          python3 -c "import sqlite3, flask, requests" || pip3 install --break-system-packages -q flask requests
+          sudo apt-get install -y -qq libgmp-dev libmpfr-dev
           git clone -q https://github.com/cado-nfs/cado-nfs.git ~/cado-src
           cd ~/cado-src && git checkout -q 692ecb7e62f0f3bdab88ee44cc60b8ded0ea1a1b
           mkdir -p ~/cado-build && cd ~/cado-build
@@ -84,11 +89,17 @@ jobs:
         run: |
           N=$(cat "n_${{ github.event.inputs.chain }}.txt")
           rc=0
+          t0=$(date +%s)
           timeout --signal=TERM --kill-after=180s "${{ github.event.inputs.run_minutes }}m" \
             "$HOME/cado-build/cado-nfs.py" -t "${{ github.event.inputs.threads }}" \
             --workdir "$GITHUB_WORKSPACE/workdir" "$N" > cado_cycle.log 2>&1 || rc=$?
-          echo "cado exit=$rc (124/143 = timeout kill, expected)"
+          el=$(( $(date +%s) - t0 ))
+          echo "cado exit=$rc after ${el}s (124/143 = timeout kill, expected)"
           tail -25 cado_cycle.log
+          if [ "$el" -lt 120 ] && [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$rc" -ne 143 ]; then
+            echo "FAST FAIL: cado died in ${el}s with rc=$rc — see log above"
+            exit 1
+          fi
 
       - name: save workdir snapshot
         if: ${{ !cancelled() }}
