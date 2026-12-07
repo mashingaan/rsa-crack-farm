@@ -21,6 +21,9 @@ on:
       mode:
         description: "ecm (sigma-controlled) or pp1 (P+1, random curves; ignores seed/b2)"
         default: "ecm"
+      curves:
+        description: "parallel curves per job (1-4; use 1 for fat pp1 B1=1e9 — 4x1e9 OOM-killed the 16GB runner)"
+        default: "4"
 
 jobs:
   ecm:
@@ -46,7 +49,7 @@ jobs:
           grep -qi factor /tmp/smoke.log || { cat /tmp/smoke.log; exit 1; }
           echo "smoke curve OK"
 
-      - name: run 4 curves in parallel
+      - name: run curves in parallel
         env:
           SEED: ${{ github.event.inputs.seed }}
           NFILE: ${{ github.event.inputs.nfile }}
@@ -54,9 +57,10 @@ jobs:
           B2: ${{ github.event.inputs.b2 }}
           JOB: ${{ matrix.job }}
           MODE: ${{ github.event.inputs.mode }}
+          CURVES: ${{ github.event.inputs.curves }}
         run: |
           echo "N = $(head -c 40 "$NFILE")... ($(wc -c < "$NFILE") bytes)"
-          for lane in 1 2 3 4; do
+          for lane in $(seq 1 "${CURVES:-4}"); do
             if [ "$MODE" = "pp1" ]; then
               echo "launching P+1 curve b1=$B1 (random sigma)"
               "$ECM" -pp1 "$B1" < "$NFILE" > "c_${JOB}_${lane}.log" 2>&1 &
