@@ -1,0 +1,104 @@
+name: cado-chain
+
+on:
+  workflow_dispatch:
+    inputs:
+      chain:
+        description: "w or p (which number)"
+        required: true
+      cycle:
+        description: "chain cycle counter"
+        required: true
+        default: "1"
+      threads:
+        description: "cado threads (runner has 4 vCPU)"
+        default: "4"
+      run_minutes:
+        description: "cado wall time per cycle (job cap 350)"
+        default: "240"
+      stop:
+        description: "true = don't self-dispatch next cycle"
+        default: "false"
+
+permissions:
+  actions: write
+
+concurrency:
+  group: cado-${{ github.event.inputs.chain }}
+  cancel-in-progress: false
+
+jobs:
+  cado:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: cache cado build
+        id: buildcache
+        uses: actions/cache@v4
+        with:
+          path: ~/cado-build
+          key: cado-build-692ecb7-v1
+
+      - name: build cado (cycle-1 cost)
+        if: steps.buildcache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgmp-dev libmpfr-dev >/dev/null 2>&1
+          git clone -q https://github.com/cado-nfs/cado-nfs.git ~/cado-src
+          cd ~/cado-src && git checkout -q 692ecb7e62f0f3bdab88ee44cc60b8ded0ea1a1b
+          mkdir -p ~/cado-build && cd ~/cado-build
+          cmake "$HOME/cado-src" -DCMAKE_BUILD_TYPE=Release > /tmp/cmake.log 2>&1 || { tail -30 /tmp/cmake.log; exit 1; }
+          make -j"$(nproc)" > /tmp/make.log 2>&1 || { tail -40 /tmp/make.log; exit 1; }
+          test -f cado-nfs.py && echo "BUILD OK"
+
+      - name: restore workdir snapshot
+        id: snapcache
+        uses: actions/cache@v4
+        with:
+          path: workdir
+          key: cado-snap-${{ github.event.inputs.chain }}-${{ github.run_number }}
+          restore-keys: |
+            cado-snap-${{ github.event.inputs.chain }}-
+
+      - name: seed workdir from repo (cycle 1)
+        if: steps.snapcache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p workdir
+          tar xzf "seeds/${{ github.event.inputs.chain }}.tgz" -C workdir
+          ls workdir | head -8
+
+      - name: run cado (timed)
+        run: |
+          N=$(cat "n_${{ github.event.inputs.chain }}.txt")
+          rc=0
+          timeout --signal=TERM --kill-after=180s "${{ github.event.inputs.run_minutes }}m" \
+            "$HOME/cado-build/cado-nfs.py" -t "${{ github.event.inputs.threads }}" \
+            --workdir "$GITHUB_WORKSPACE/workdir" "$N" > cado_cycle.log 2>&1 || rc=$?
+          echo "cado exit=$rc (124/143 = timeout kill, expected)"
+          tail -25 cado_cycle.log
+
+      - name: save workdir snapshot
+        if: ${{ !cancelled() }}
+        uses: actions/cache@v4
+        with:
+          path: workdir
+          key: cado-snap-${{ github.event.inputs.chain }}-${{ github.run_number }}
+
+      - name: self-dispatch next cycle
+        if: ${{ !cancelled() && github.event.inputs.stop != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          CYC="${{ github.event.inputs.cycle }}"
+          if [ "$CYC" -lt 60 ]; then
+            gh workflow run cado-chain.yml -R "$GITHUB_REPOSITORY" --ref main \
+              -f chain="${{ github.event.inputs.chain }}" \
+              -f cycle="$((CYC+1))" \
+              -f threads="${{ github.event.inputs.threads }}" \
+              -f run_minutes="${{ github.event.inputs.run_minutes }}"
+            echo "dispatched cycle $((CYC+1))"
+          else
+            echo "cycle cap 60 reached; stop the chain manually"
+          fi
