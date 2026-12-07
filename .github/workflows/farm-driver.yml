@@ -1,0 +1,128 @@
+name: farm-driver
+
+# Overnight / unattended driver: keeps the ECM farm saturated and both cado
+# chains alive without a human. Runs on a schedule (every 2h) and can be
+# triggered by hand. All numbers here are proven rungs — see morning_notes.md.
+on:
+  schedule:
+    - cron: '0 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "keep at most this many ecm runs in progress+queued"
+        default: "16"
+      batch:
+        description: "runs to dispatch per invocation"
+        default: "6"
+      dry_run:
+        description: "1 = print the plan, dispatch nothing"
+        default: "0"
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: farm-driver
+  cancel-in-progress: false
+
+jobs:
+  drive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: chain watchdog (restart a dead cado chain)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY: ${{ github.event.inputs.dry_run || '0' }}
+        run: |
+          set -uo pipefail
+          # GitHub reports displayTitle "cado-chain" for every run, so the chain
+          # letter is not recoverable from the list API. Instead: if fewer than
+          # 2 chain runs are live, re-dispatch BOTH letters. cado-chain.yml has a
+          # per-letter concurrency group (cancel-in-progress: false), so a duplicate
+          # for a chain that is still running simply queues behind it and continues
+          # the chain — never two cado processes on one number.
+          live=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow cado-chain.yml \
+                   --limit 60 --json status 2>/dev/null \
+                   | grep -c '"status":"\(in_progress\|queued\|requested\|waiting\|pending\)"' || true)
+          echo "live cado-chain runs: ${live:-0}"
+          if [ "${live:-0}" -ge 2 ]; then
+            echo "both chains alive — watchdog idle"
+            exit 0
+          fi
+          for ch in w p; do
+            echo "dispatching chain=$ch cycle=1 (snapshot restore-keys pick the newest workdir)"
+            if [ "$DRY" = "1" ]; then
+              echo "  [dry-run] would dispatch chain=$ch"
+            else
+              gh workflow run cado-chain.yml --repo "$GITHUB_REPOSITORY" --ref main \
+                -f chain="$ch" -f cycle=1 -f threads=4 -f run_minutes=240 || echo "  dispatch failed for $ch"
+            fi
+            sleep 3
+          done
+
+      - name: farm saturation (dispatch next rung batch)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_NUMBER: ${{ github.run_number }}
+          TARGET: ${{ github.event.inputs.target || '16' }}
+          BATCH: ${{ github.event.inputs.batch || '6' }}
+          DRY: ${{ github.event.inputs.dry_run || '0' }}
+        run: |
+          set -uo pipefail
+
+          count() {
+            gh run list --repo "$GITHUB_REPOSITORY" --workflow ecm.yml --status "$1" \
+              --limit 100 --json databaseId --jq 'length' 2>/dev/null || echo 0
+          }
+          ip=$(count in_progress)
+          q=$(count queued)
+          busy=$(( ip + q ))
+          echo "ecm runs: in_progress=$ip queued=$q busy=$busy target=$TARGET batch=$BATCH"
+          if [ "$busy" -ge "$TARGET" ]; then
+            echo "farm already at/over target — nothing to dispatch"
+            exit 0
+          fi
+
+          # rung ladder, all empirically validated. Format:
+          #   nfile | b1 | b2 | mode | curves | jobs
+          # notes: pp1 ignores seed/b2; big-B1 pp1 (>=2e9) dies on the free runner,
+          # so P+1 stays at 1e9. curves<=2 for >=5e8 to stay under the job cap.
+          PLAN=(
+            "n_w.txt 100000000 100000000000 ecm 4 1,2"
+            "n_p.txt 100000000 100000000000 ecm 4 1,2"
+            "n_w.txt 200000000 500000000000 ecm 4 1,2"
+            "n_p.txt 200000000 500000000000 ecm 4 1,2"
+            "n_w.txt 500000000 1000000000000 ecm 2 1,2"
+            "n_p.txt 500000000 1000000000000 ecm 2 1,2"
+            "n_w.txt 700000000 1000000000000 ecm 2 1"
+            "n_p.txt 700000000 1000000000000 ecm 2 1"
+            "n_w.txt 1000000000 1000000000000 ecm 1 1"
+            "n_p.txt 1000000000 1000000000000 ecm 1 1"
+            "n_w.txt 1000000000 1000000000000 pp1 1 1"
+            "n_p.txt 1000000000 1000000000000 pp1 1 1"
+          )
+          n=${#PLAN[@]}
+
+          for i in $(seq 0 $(( BATCH - 1 ))); do
+            if [ "$busy" -ge "$TARGET" ]; then
+              echo "reached target, stop"
+              break
+            fi
+            idx=$(( ( RUN_NUMBER * BATCH + i ) % n ))
+            read -r nf b1 b2 mode curves jobs <<< "${PLAN[$idx]}"
+            seed=$(( RUN_NUMBER * 100 + i ))
+            echo "dispatch [$idx] seed=$seed n=$nf b1=$b1 b2=$b2 mode=$mode curves=$curves jobs=$jobs"
+            if [ "$DRY" = "1" ]; then
+              echo "  [dry-run]"
+            else
+              gh workflow run ecm.yml --repo "$GITHUB_REPOSITORY" --ref main \
+                -f seed="$seed" -f nfile="$nf" -f b1="$b1" -f b2="$b2" \
+                -f mode="$mode" -f curves="$curves" -f jobs="$jobs" \
+                || echo "  dispatch failed for [$idx]"
+              sleep 4
+            fi
+            busy=$(( busy + 1 ))
+          done
+          echo "== done =="
