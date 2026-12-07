@@ -39,13 +39,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/cado-build
-          key: cado-build-692ecb7-v1
+          key: cado-build-692ecb7-v2
 
       - name: build cado (cycle-1 cost)
         if: steps.buildcache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libgmp-dev libmpfr-dev >/dev/null 2>&1
+          sudo apt-get install -y -qq libgmp-dev libmpfr-dev python3-flask python3-requests
+          python3 -c "import sqlite3, flask, requests" || pip3 install --break-system-packages -q flask requests
           git clone -q https://github.com/cado-nfs/cado-nfs.git ~/cado-src
           cd ~/cado-src && git checkout -q 692ecb7e62f0f3bdab88ee44cc60b8ded0ea1a1b
           mkdir -p ~/cado-build && cd ~/cado-build
