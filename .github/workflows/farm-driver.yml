@@ -5,12 +5,12 @@ name: farm-driver
 # triggered by hand. All numbers here are proven rungs — see morning_notes.md.
 on:
   schedule:
-    - cron: '0 */2 * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch:
     inputs:
       target:
         description: "keep at most this many ecm runs in progress+queued"
-        default: "16"
+        default: "18"
       batch:
         description: "runs to dispatch per invocation"
         default: "6"
@@ -66,7 +66,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_NUMBER: ${{ github.run_number }}
-          TARGET: ${{ github.event.inputs.target || '16' }}
+          TARGET: ${{ github.event.inputs.target || '18' }}
           BATCH: ${{ github.event.inputs.batch || '6' }}
           DRY: ${{ github.event.inputs.dry_run || '0' }}
         run: |
