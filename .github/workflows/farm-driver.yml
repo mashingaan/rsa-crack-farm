@@ -1,8 +1,8 @@
-name: farm-driver
+﻿name: farm-driver
 
 # Overnight / unattended driver: keeps the ECM farm saturated and both cado
 # chains alive without a human. Runs on a schedule (every 2h) and can be
-# triggered by hand. All numbers here are proven rungs — see morning_notes.md.
+# triggered by hand. All numbers here are proven rungs вЂ” see morning_notes.md.
 on:
   schedule:
     - cron: '*/30 * * * *'
@@ -10,10 +10,10 @@ on:
     inputs:
       target:
         description: "keep at most this many ecm runs in progress+queued"
-        default: "18"
+        default: "13"
       batch:
         description: "runs to dispatch per invocation"
-        default: "6"
+        default: "3"
       dry_run:
         description: "1 = print the plan, dispatch nothing"
         default: "0"
@@ -42,14 +42,14 @@ jobs:
           # 2 chain runs are live, re-dispatch BOTH letters. cado-chain.yml has a
           # per-letter concurrency group (cancel-in-progress: false), so a duplicate
           # for a chain that is still running simply queues behind it and continues
-          # the chain — never two cado processes on one number.
+          # the chain вЂ” never two cado processes on one number.
           live=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow cado-chain.yml \
                    --limit 60 --json status 2>/dev/null \
                    | grep -o '"status":"\(in_progress\|queued\|requested\|waiting\|pending\)"' \
                    | wc -l || true)
           echo "live cado-chain runs: ${live:-0}"
           if [ "${live:-0}" -ge 2 ]; then
-            echo "both chains alive — watchdog idle"
+            echo "both chains alive вЂ” watchdog idle"
             exit 0
           fi
           for ch in w p; do
@@ -67,8 +67,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_NUMBER: ${{ github.run_number }}
-          TARGET: ${{ github.event.inputs.target || '18' }}
-          BATCH: ${{ github.event.inputs.batch || '6' }}
+          TARGET: ${{ github.event.inputs.target || '13' }}
+          BATCH: ${{ github.event.inputs.batch || '3' }}
           DRY: ${{ github.event.inputs.dry_run || '0' }}
         run: |
           set -uo pipefail
@@ -82,7 +82,7 @@ jobs:
           busy=$(( ip + q ))
           echo "ecm runs: in_progress=$ip queued=$q busy=$busy target=$TARGET batch=$BATCH"
           if [ "$busy" -ge "$TARGET" ]; then
-            echo "farm already at/over target — nothing to dispatch"
+            echo "farm already at/over target вЂ” nothing to dispatch"
             exit 0
           fi
 
