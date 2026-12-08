@@ -32,6 +32,12 @@ on:
       only:
         description: "comma list of scheme names (empty = all)"
         default: ""
+      forms:
+        description: "comma list of seed forms (empty = all). On a ms grid use int_seconds only"
+        default: ""
+      shards:
+        description: "split each work item's time window into this many jobs (raises core use)"
+        default: "1"
       which:
         description: "W or P (modexp only)"
         default: "W"
@@ -68,6 +74,8 @@ jobs:
           COUNT: ${{ github.event.inputs.count || '18' }}
           ORACLE: ${{ github.event.inputs.oracle || 'address' }}
           ONLY: ${{ github.event.inputs.only }}
+          FORMS: ${{ github.event.inputs.forms }}
+          SHARDS: ${{ github.event.inputs.shards || '1' }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os, sys
@@ -78,14 +86,20 @@ jobs:
           if only:
               schemes = [s for s in schemes if s in only]
           forms = [n for n, _ in P.SEED_FORMS]
+          want_forms = [s.strip() for s in os.environ.get("FORMS", "").split(",") if s.strip()]
+          if want_forms:
+              forms = [f for f in forms if f in want_forms]
           encs = 1 if os.environ["ORACLE"] == "address" else 3
-          total = len(schemes) * len(forms) * encs
+          shards = max(1, int(os.environ.get("SHARDS", "1")))
+          total = len(schemes) * len(forms) * encs * shards
           idx = int(os.environ["IDX"]); count = int(os.environ["COUNT"])
           items = [i for i in range(idx, min(idx + count, total))]
           print("matrix=" + json.dumps(items))
           print(f"nxt={idx + count}")
           print(f"total={total}")
           print(f"schemes_used={','.join(schemes)}")
+          print(f"forms_used={','.join(forms)}")
+          print(f"shards={shards}")
           PY
 
   scan:
@@ -123,6 +137,10 @@ jobs:
           ITEM: ${{ matrix.item }}
           ORACLE: ${{ github.event.inputs.oracle || 'address' }}
           ONLY: ${{ github.event.inputs.only }}
+          FORMS: ${{ github.event.inputs.forms }}
+          SHARDS: ${{ github.event.inputs.shards || '1' }}
+          START: ${{ github.event.inputs.start || '1796374253' }}
+          END: ${{ github.event.inputs.end || '1796437144' }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import os, sys
@@ -133,17 +151,34 @@ jobs:
           if only:
               schemes = [s for s in schemes if s in only]
           forms = [n for n, _ in P.SEED_FORMS]
+          want_forms = [s.strip() for s in os.environ.get("FORMS", "").split(",") if s.strip()]
+          if want_forms:
+              forms = [f for f in forms if f in want_forms]
           encs = ["plain"] if os.environ["ORACLE"] == "address" else ["plain", "entropy16", "seed64"]
-          items = [(s, f, e) for s in schemes for f in forms for e in encs]
+          shards = max(1, int(os.environ.get("SHARDS", "1")))
+
+          base = [(s, f, e) for s in schemes for f in forms for e in encs]
+          start = int(os.environ["START"]); end = int(os.environ["END"])
+          step = max(1, (end - start) // shards)
+
+          items = []
+          for (s, f, e) in base:
+              for k in range(shards):
+                  a = start + k * step
+                  b = end if k == shards - 1 else start + (k + 1) * step
+                  items.append((s, f, e, a, b))
+
           i = int(os.environ["ITEM"])
           if i >= len(items):
               print("valid=false")
           else:
-              s, f, e = items[i]
+              s, f, e, a, b = items[i]
               print("valid=true")
               print(f"scheme={s}")
               print(f"form={f}")
               print(f"enc={e}")
+              print(f"slice_start={a}")
+              print(f"slice_end={b}")
               print(f"scheme_idx={[n for n, _ in P.SCHEMES].index(s)}")
           PY
 
@@ -156,11 +191,11 @@ jobs:
           ENC: ${{ steps.item.outputs.enc }}
           ORACLE: ${{ github.event.inputs.oracle || 'address' }}
           WHICH: ${{ github.event.inputs.which || 'W' }}
-          START: ${{ github.event.inputs.start || '1796374253' }}
-          END: ${{ github.event.inputs.end || '1796437144' }}
+          START: ${{ steps.item.outputs.slice_start }}
+          END: ${{ steps.item.outputs.slice_end }}
           ITEM: ${{ matrix.item }}
         run: |
-          echo "item=$ITEM scheme=$SCHEME ($SCHEME_IDX) form=$FORM enc=$ENC oracle=$ORACLE window=$START..$END"
+          echo "item=$ITEM scheme=$SCHEME ($SCHEME_IDX) form=$FORM enc=$ENC oracle=$ORACLE slice=$START..$END"
           python3 p1_prng.py \
             --scheme "$SCHEME_IDX" \
             --seed-form "$FORM" \
@@ -208,6 +243,8 @@ jobs:
             -f idx="$NXT" -f count=18 \
             -f oracle="${{ github.event.inputs.oracle || 'address' }}" \
             -f only="${{ github.event.inputs.only }}" \
+            -f forms="${{ github.event.inputs.forms }}" \
+            -f shards="${{ github.event.inputs.shards || '1' }}" \
             -f which="${{ github.event.inputs.which || 'W' }}" \
             -f start="${{ github.event.inputs.start || '1796374253' }}" \
             -f end="${{ github.event.inputs.end || '1796437144' }}" \
