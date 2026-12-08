@@ -130,9 +130,12 @@ jobs:
               "only": p["only"], "encs": p["encs"], "shards": p["shards"],
               "form": p["form"], "budget": p["budget"], "name": p["name"],
           }))
-          print(f"::notice::tier {tier} ({p['name']}): {res['total']} items, "
-                f"this batch {res['matrix'][0] if res['matrix'] else '-'}"
-                f"..{res['matrix'][-1] if res['matrix'] else '-'}")
+          # Workflow commands must not go into $GITHUB_OUTPUT (stdout here), or
+          # the runner rejects the whole output file. Send to stderr instead.
+          lo = res["matrix"][0] if res["matrix"] else "-"
+          hi = res["matrix"][-1] if res["matrix"] else "-"
+          print(f"tier {tier} ({p['name']}): {res['total']} items, batch {lo}..{hi}",
+                file=sys.stderr)
           PY
 
   scan:
