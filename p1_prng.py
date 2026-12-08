@@ -85,7 +85,7 @@ def s_numpy(t):
         import numpy as np
     except ImportError:
         return None
-    rs = np.random.RandomState(t % (2 ** 32))
+    rs = np.random.RandomState(int(t) % (2 ** 32))
     return " ".join(WORDLIST[int(i)] for i in rs.randint(0, 2048, 12))
 
 
@@ -94,7 +94,7 @@ def s_numpy_choice(t):
         import numpy as np
     except ImportError:
         return None
-    rs = np.random.RandomState(t % (2 ** 32))
+    rs = np.random.RandomState(int(t) % (2 ** 32))
     return " ".join(rs.choice(WORDLIST, 12))
 
 
@@ -113,7 +113,7 @@ def s_seed_str_float(t):
 
 
 def s_seed_bytes(t):
-    r = random.Random(t.to_bytes(8, "big"))
+    r = random.Random(int(t).to_bytes(8, "big"))
     return " ".join(WORDLIST[r.randrange(2048)] for _ in range(12))
 
 
@@ -128,7 +128,7 @@ def s_seed_tuple(t):
 
 
 def s_seed_hex(t):
-    r = random.Random(hex(t))
+    r = random.Random(hex(int(t)))
     return " ".join(WORDLIST[r.randrange(2048)] for _ in range(12))
 
 
@@ -207,9 +207,16 @@ def _worker(job):
         try:
             mn = scheme_fn(seed_fn(t))
         except Exception:
-            continue
+            # A generator that raises mid-run would silently shrink coverage.
+            # Preflight already rejected combinations that raise at the window
+            # start, so reaching here means something genuinely unexpected:
+            # fail loudly rather than skip the timestamp.
+            raise RuntimeError(
+                f"{scheme_name}/{seed_name} raised at t={t}; refusing to skip "
+                f"timestamps silently (would leave a hole in coverage)") from None
         if mn is None:
-            return (scheme_name, seed_name, 0, [])
+            raise RuntimeError(
+                f"{scheme_name}/{seed_name} returned None at t={t}")
         if oracle_kind == "address":
             # Padding-blind ground truth: derive the wallet address and compare.
             # Works no matter how the seed was encrypted (raw, PKCS#1, OAEP).
@@ -306,6 +313,28 @@ def main():
     print(f"target={args.which} window={args.start}..{args.end} ({span:,} points)")
     print(f"schemes={[n for n, _ in sel]} forms={[n for n, _ in forms]} encodings={enc_names}")
     print(f"workers={args.workers}  candidates={span*len(sel)*len(forms):,}")
+
+    # Preflight every (scheme, form) pair. A scheme that returns None (missing
+    # optional dependency) or raises used to be swallowed by the worker's
+    # except/continue, which silently shrank coverage and reported "no hit" for
+    # a window that was never scanned. Refuse up front instead: an unusable
+    # combination is a configuration error, not a result.
+    broken = []
+    for name, fn in sel:
+        for fname, ffn in forms:
+            try:
+                probe = fn(ffn(args.start))
+            except Exception as e:
+                broken.append(f"{name}/{fname}: {type(e).__name__}: {e}")
+                continue
+            if probe is None:
+                broken.append(f"{name}/{fname}: scheme unavailable (missing dependency?)")
+            elif len(probe.split()) != 12:
+                broken.append(f"{name}/{fname}: produced {len(probe.split())} words, expected 12")
+    if broken:
+        sys.exit("PREFLIGHT FAILED — these combinations cannot run:\n  "
+                 + "\n  ".join(broken)
+                 + "\nRefusing to start; nothing was scanned and no coverage was lost.")
 
     # Cost model from measurement, per candidate, in seconds. Guards against the
     # failure that actually happened: an item whose true cost was hours got

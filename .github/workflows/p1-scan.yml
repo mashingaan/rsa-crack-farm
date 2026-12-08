@@ -130,7 +130,11 @@ jobs:
       - name: install deps
         run: |
           set +e
-          python3 -m pip install --quiet gmpy2 pycryptodome
+          # numpy is required by the numpy_* schemes: without it they returned
+          # None, the worker counted zero candidates, and the coverage guard
+          # failed the job with exit 3. Correct guard, avoidable cause.
+          python3 -m pip install --quiet gmpy2 pycryptodome numpy
+          python3 -c "import numpy; print('numpy', numpy.__version__)"
           # libsecp256k1 is ~4x faster than the fallbacks and that decides how
           # wide a time window we can sweep. Best effort only: coincurve's cffi
           # dependency sometimes fails to build from sdist on a fresh runner, so
@@ -144,6 +148,25 @@ jobs:
           fi
           python3 -c "import gmpy2, Crypto; print('base deps OK')"
           python3 addroracle.py | head -3
+          # Prove every scheme x form can actually run on this runner, so a
+          # missing dependency fails here and not silently mid-scan.
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0, ".")
+          import p1_prng as P
+          bad = []
+          for name, fn in P.SCHEMES:
+              for fname, ffn in P.SEED_FORMS:
+                  try:
+                      r = fn(ffn(1796374253))
+                  except Exception as e:
+                      bad.append(f"{name}/{fname}: {type(e).__name__}")
+                      continue
+                  if r is None or len(r.split()) != 12:
+                      bad.append(f"{name}/{fname}: unusable")
+          print(f"scheme preflight: {len(P.SCHEMES)}x{len(P.SEED_FORMS)} combos, problems={bad or 'none'}")
+          sys.exit(1 if bad else 0)
+          PY
 
       - name: resolve work item
         id: item

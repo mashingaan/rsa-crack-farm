@@ -26,6 +26,7 @@ class PHP_MT:
     __slots__ = ("mt", "mti")
 
     def __init__(self, seed):
+        seed = int(seed)
         mt = [0] * 624
         mt[0] = seed & M32
         for i in range(1, 624):
@@ -65,14 +66,14 @@ def s_php_mt_randint(t):
 
 def s_php_mt_randint_micro(t):
     """mt_srand with a microsecond timestamp, truncated to 32 bits as PHP does."""
-    r = PHP_MT((t * 1000000) & M32)
+    r = PHP_MT((int(t) * 1000000) & M32)
     return " ".join(WORDLIST[r.range2048()] for _ in range(12))
 
 
 # ---------------------------------------------------------------- JS LCGs
 def _lcg_words(seed, mul, inc, mod):
     out = []
-    s = seed % mod
+    s = int(seed) % mod
     for _ in range(12):
         s = (s * mul + inc) % mod
         out.append(WORDLIST[int(s / mod * 2048) % 2048])
