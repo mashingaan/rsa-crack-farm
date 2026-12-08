@@ -184,7 +184,7 @@ SEED_FN = {name: fn for name, fn in SEED_FORMS}
 
 # ---------------------------------------------------------------- worker
 def _worker(job):
-    scheme_name, seed_name, t0, t1, which, out_path, hide, enc_names, oracle_kind = job
+    scheme_name, seed_name, t0, t1, which, out_path, hide, enc_names, oracle_kind, budget = job
     scheme_fn = SCHEME_FN[scheme_name]
     seed_fn = SEED_FN[seed_name]
     if oracle_kind == "address":
@@ -196,7 +196,14 @@ def _worker(job):
     hits = []
     checked = 0
     t_start = time.time()
+    truncated = False
     for t in range(t0, t1):
+        # Hard wall-clock budget. Long jobs on a shared free runner get
+        # reclaimed mid-flight ("The operation was canceled") and the work is
+        # lost silently, so stop early and report the shortfall instead.
+        if budget and (time.time() - t_start) > budget:
+            truncated = True
+            break
         try:
             mn = scheme_fn(seed_fn(t))
         except Exception:
@@ -243,6 +250,9 @@ def _worker(job):
             el = time.time() - t_start
             print(f"  [{scheme_name}/{seed_name}] t={t} checked={checked:,} "
                   f"({checked/el:,.0f}/s)", flush=True)
+    if truncated:
+        print(f"  TRUNCATED {scheme_name}/{seed_name}: stopped at t={t} "
+              f"after {time.time()-t_start:.0f}s budget ({checked:,} checked)", flush=True)
     return (scheme_name, seed_name, checked, hits)
 
 
@@ -265,6 +275,9 @@ def main():
                          "address: derive the wallet address (slower, padding-blind, definitive)")
     ap.add_argument("--only", default="",
                     help="comma list of scheme names to run (default: all)")
+    ap.add_argument("--budget-seconds", type=float, default=0,
+                    help="refuse to start (and stop early) if the estimated or elapsed "
+                         "work exceeds this many seconds; 0 = no limit")
     args = ap.parse_args()
 
     if args.list:
@@ -289,12 +302,46 @@ def main():
         sys.exit(f"unknown encodings {bad}; known: {sorted(known)}")
 
     span = args.end - args.start
-    print(f"target={args.which} window={args.start}..{args.end} ({span:,} s)")
-    print(f"schemes={[n for n, _ in sel]} forms={[n for n, _ in forms]}")
-    print(f"workers={args.workers}  work={span*len(sel)*len(forms):,} candidates")
-    rate = 186.0 if args.oracle == "address" else 9000.0
-    est = span * len(sel) * len(forms) / (rate * args.workers)
-    print(f"rough ETA: {est/60:.1f} min at {rate:,.0f}/s/core (oracle={args.oracle})")
+    print(f"target={args.which} window={args.start}..{args.end} ({span:,} points)")
+    print(f"schemes={[n for n, _ in sel]} forms={[n for n, _ in forms]} encodings={enc_names}")
+    print(f"workers={args.workers}  candidates={span*len(sel)*len(forms):,}")
+
+    # Cost model from measurement, per candidate, in seconds. Guards against the
+    # failure that actually happened: an item whose true cost was hours got
+    # launched anyway, the runner was reclaimed mid-flight, and the work was
+    # lost with no result and no coverage record.
+    ORACLE_COST = {"modexp": 107e-6, "address": 5.17e-3}
+    ENC_COST = {"plain": 0.1e-6, "nl": 0.1e-6, "crlf": 0.1e-6, "nul": 0.1e-6,
+                "dashes": 0.3e-6, "commas": 0.2e-6,
+                "entropy16": 1.5e-6, "seed64": 1150e-6}
+    GEN_COST = {}
+    for _n, _f in sel:
+        try:
+            _t0 = time.time()
+            for _i in range(200):
+                _f(1796374253000 + _i)
+            GEN_COST[_n] = (time.time() - _t0) / 200
+        except Exception:
+            GEN_COST[_n] = 50e-6
+
+    per_cand = sum(ENC_COST.get(e, 50e-6) for e in enc_names) + ORACLE_COST[args.oracle]
+    worst_gen = max(GEN_COST.values()) if GEN_COST else 0.0
+    per_cand += worst_gen
+    est_total = span * len(sel) * len(forms) * per_cand / max(1, args.workers)
+    print(f"per candidate ~{per_cand*1e6:.1f} us (gen {worst_gen*1e6:.1f} + enc + oracle)")
+    print(f"estimated wall time: {est_total/60:.1f} min on {args.workers} workers")
+
+    budget = args.budget_seconds
+    if budget and est_total > budget:
+        need = int(est_total / budget) + 1
+        heavy_enc = [e for e in enc_names if ENC_COST.get(e, 0) > 1e-4]
+        hint = (f"drop the expensive encoding ({heavy_enc})" if heavy_enc
+                else "narrow the window or use fewer schemes")
+        sys.exit(
+            f"REFUSING: estimated {est_total/60:.1f} min exceeds the {budget/60:.1f} min budget.\n"
+            f"Split the window into at least {need} shards, or {hint}.\n"
+            f"Nothing was scanned; no coverage was silently lost."
+        )
 
     jobs = []
     for scheme_name, _ in sel:
@@ -306,7 +353,7 @@ def main():
                 a = args.start + k * step
                 b = args.end if k == n - 1 else args.start + (k + 1) * step
                 jobs.append((scheme_name, seed_name, a, b, args.which, args.out,
-                             args.no_mnemonic, enc_names, args.oracle))
+                             args.no_mnemonic, enc_names, args.oracle, budget))
 
     total = 0
     found = []
@@ -324,6 +371,13 @@ def main():
             print(f"*** HIT {name}/{form}: {hits}")
     dt = time.time() - t0
     print(f"checked {total:,} in {dt/60:.1f} min ({total/max(dt,1e-9):,.0f}/s)")
+    # Coverage accounting: a run that stopped early must never look complete.
+    expected = span * len(sel) * len(forms) * len(enc_names)
+    cov = 100.0 * total / expected if expected else 100.0
+    print(f"COVERAGE: {cov:.2f}% of {expected:,} expected candidates")
+    if cov < 99.9:
+        print("RESULT: INCOMPLETE — the window was NOT fully covered; rerun this item")
+        sys.exit(3)
     print("RESULT:", "HIT — see " + args.out if found else "no hit in this window")
 
 

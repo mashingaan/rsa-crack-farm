@@ -38,6 +38,12 @@ on:
       shards:
         description: "split each work item's time window into this many jobs (raises core use)"
         default: "1"
+      budget:
+        description: "per-job wall-clock budget in seconds; refuse to start if the estimate exceeds it"
+        default: "3000"
+      encs:
+        description: "comma list of plaintext encodings (empty = plain for address, plain+entropy16 for modexp)"
+        default: ""
       which:
         description: "W or P (modexp only)"
         default: "W"
@@ -76,6 +82,7 @@ jobs:
           ONLY: ${{ github.event.inputs.only }}
           FORMS: ${{ github.event.inputs.forms }}
           SHARDS: ${{ github.event.inputs.shards || '1' }}
+          ENCS: ${{ github.event.inputs.encs }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os, sys
@@ -89,9 +96,16 @@ jobs:
           want_forms = [s.strip() for s in os.environ.get("FORMS", "").split(",") if s.strip()]
           if want_forms:
               forms = [f for f in forms if f in want_forms]
-          encs = 1 if os.environ["ORACLE"] == "address" else 3
+          # seed64 is PBKDF2 at ~1.15 ms per candidate: fine on a 1-second grid,
+          # 20 hours per process on a millisecond grid. It is opt-in, never a
+          # default, so a fine grid cannot accidentally request it.
+          want_encs = [s.strip() for s in os.environ.get("ENCS", "").split(",") if s.strip()]
+          if want_encs:
+              encs = want_encs
+          else:
+              encs = ["plain"] if os.environ["ORACLE"] == "address" else ["plain", "entropy16"]
           shards = max(1, int(os.environ.get("SHARDS", "1")))
-          total = len(schemes) * len(forms) * encs * shards
+          total = len(schemes) * len(forms) * len(encs) * shards
           idx = int(os.environ["IDX"]); count = int(os.environ["COUNT"])
           items = [i for i in range(idx, min(idx + count, total))]
           print("matrix=" + json.dumps(items))
@@ -139,6 +153,7 @@ jobs:
           ONLY: ${{ github.event.inputs.only }}
           FORMS: ${{ github.event.inputs.forms }}
           SHARDS: ${{ github.event.inputs.shards || '1' }}
+          ENCS: ${{ github.event.inputs.encs }}
           START: ${{ github.event.inputs.start || '1796374253' }}
           END: ${{ github.event.inputs.end || '1796437144' }}
         run: |
@@ -154,7 +169,11 @@ jobs:
           want_forms = [s.strip() for s in os.environ.get("FORMS", "").split(",") if s.strip()]
           if want_forms:
               forms = [f for f in forms if f in want_forms]
-          encs = ["plain"] if os.environ["ORACLE"] == "address" else ["plain", "entropy16", "seed64"]
+          want_encs = [s.strip() for s in os.environ.get("ENCS", "").split(",") if s.strip()]
+          if want_encs:
+              encs = want_encs
+          else:
+              encs = ["plain"] if os.environ["ORACLE"] == "address" else ["plain", "entropy16"]
           shards = max(1, int(os.environ.get("SHARDS", "1")))
 
           base = [(s, f, e) for s in schemes for f in forms for e in encs]
@@ -194,8 +213,12 @@ jobs:
           START: ${{ steps.item.outputs.slice_start }}
           END: ${{ steps.item.outputs.slice_end }}
           ITEM: ${{ matrix.item }}
+          BUDGET: ${{ github.event.inputs.budget || '3000' }}
         run: |
-          echo "item=$ITEM scheme=$SCHEME ($SCHEME_IDX) form=$FORM enc=$ENC oracle=$ORACLE slice=$START..$END"
+          echo "item=$ITEM scheme=$SCHEME ($SCHEME_IDX) form=$FORM enc=$ENC oracle=$ORACLE slice=$START..$END budget=${BUDGET}s"
+          # A non-zero exit from the budget guard is a real failure and must be
+          # visible: an item that quietly scanned 3% of its window is worse than
+          # one that refused to run.
           python3 p1_prng.py \
             --scheme "$SCHEME_IDX" \
             --seed-form "$FORM" \
@@ -204,6 +227,7 @@ jobs:
             --which "$WHICH" \
             --start "$START" --end "$END" \
             --workers "$(nproc)" \
+            --budget-seconds "$BUDGET" \
             --no-mnemonic \
             --out "hits_${ITEM}.txt"
           if [ -s "hits_${ITEM}.txt" ]; then

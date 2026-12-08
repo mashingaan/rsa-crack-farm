@@ -22,6 +22,11 @@ E = 65537
 import os
 _HERE = os.path.dirname(os.path.abspath(__file__))
 WORDLIST = [w for w in open(os.path.join(_HERE, "english.txt"), encoding="utf-8").read().split() if w]
+# Reverse map, built once. Using WORDLIST.index() here instead would be a linear
+# scan over 2048 entries, twelve times per candidate: measured at 69.8 us per
+# candidate versus 0.7 us for a dict lookup, a 96x difference that turned the
+# entropy16 encoding into a multi-hour job and blew one runner's budget.
+WORD_INDEX = {w: i for i, w in enumerate(WORDLIST)}
 
 
 def _load_moduli():
@@ -37,15 +42,23 @@ KEYS = _load_moduli()
 # equally well have encrypted the 128-bit entropy or the 64-byte BIP39 seed,
 # and a trailing newline is a very common accident.
 def _entropy_bytes(mnemonic):
-    import hashlib
     words = mnemonic.split()
-    idx = [WORDLIST.index(w) for w in words]
-    bits = "".join(bin(i)[2:].zfill(11) for i in idx)
-    ent_bits = bits[:128]
-    return int(ent_bits, 2).to_bytes(16, "big")
+    try:
+        idx = [WORD_INDEX[w] for w in words]
+    except KeyError:
+        raise ValueError("word not in list")
+    bits = 0
+    for i in idx:
+        bits = (bits << 11) | i
+    # 132 bits total; the low 4 are the checksum, the top 128 are entropy
+    return ((bits >> 4) & ((1 << 128) - 1)).to_bytes(16, "big")
 
 
 def _seed_bytes(mnemonic):
+    # PBKDF2 with 2048 rounds costs ~1.15 ms per candidate. That is 20 hours for
+    # a 62.9M-point millisecond grid on one process, so this encoding is only
+    # usable on coarse (1-second) grids. Kept for completeness, and p1_prng
+    # refuses it on fine grids rather than silently burning a runner.
     import hashlib
     return hashlib.pbkdf2_hmac("sha512", mnemonic.encode(), b"mnemonic", 2048, dklen=64)
 
