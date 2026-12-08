@@ -64,6 +64,12 @@ def build_items(params):
     Order is scheme-major so that a batch of `count` items covers whole schemes
     first: if a run is cut short, the missing work is a contiguous suffix rather
     than scattered holes across every scheme.
+
+    Shards are raised automatically when a tier would otherwise exceed its
+    per-job budget. Hand-written shard counts in the tier table are a trap: they
+    are a second place to get the arithmetic wrong, and getting it wrong means
+    either a refused run or, worse, a job that dies mid-window. Only the floor
+    set in the table is honoured.
     """
     schemes = [n for n, _ in P.SCHEMES]
     if params["only"]:
@@ -79,7 +85,9 @@ def build_items(params):
     start, end = int(params["start"]), int(params["end"])
     if end <= start:
         raise ValueError(f"empty window {start}..{end}")
+
     shards = max(1, int(params["shards"]))
+    shards = max(shards, needed_shards(params))
     step = max(1, (end - start) // shards)
 
     items = []
@@ -90,6 +98,31 @@ def build_items(params):
                 b = end if k == shards - 1 else start + (k + 1) * step
                 items.append((scheme, form, enc, a, b))
     return items
+
+
+# Cost model, per candidate, in seconds. Measured, not guessed: the modexp is
+# ~107 us, the address oracle ~3.8 ms across 17 paths, and the priciest
+# encodings are PBKDF2 (seed64) and the entropy conversion.
+ORACLE_COST = {"modexp": 107e-6, "address": 3.84e-3}
+ENC_COST = {"plain": 0.1e-6, "nl": 0.1e-6, "crlf": 0.1e-6, "nul": 0.1e-6,
+            "dashes": 0.3e-6, "commas": 0.2e-6, "nl_join": 0.3e-6,
+            "csv_space": 0.3e-6, "upper": 0.3e-6,
+            "entropy16": 1.5e-6, "seed64": 1150e-6}
+GEN_COST_DEFAULT = 15e-6      # conservative: slowest affordable generator
+PROCS_PER_JOB = 4
+
+
+def needed_shards(params, procs=PROCS_PER_JOB):
+    """How many time slices keep one job inside its wall-clock budget."""
+    budget = float(params.get("budget") or 0)
+    if budget <= 0:
+        return 1
+    span = int(params["end"]) - int(params["start"])
+    enc = sum(ENC_COST.get(e, 50e-6) for e in params["encs"])
+    per_cand = GEN_COST_DEFAULT + enc + ORACLE_COST.get(params["oracle"], 1e-3)
+    per_point = per_cand / max(1, procs)
+    need = int(span * per_point / budget) + 1
+    return max(1, need)
 
 
 def plan(tier_index, idx, count, overrides=None):
