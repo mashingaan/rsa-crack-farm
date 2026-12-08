@@ -204,18 +204,30 @@ def derive_path(k, chain, path):
     return k, chain
 
 
-# The overwhelmingly most common receive path for a bech32 wallet.
-PRIMARY_PATH = [84 + HARDENED, HARDENED, HARDENED, 0, 0]
-# A short set of alternates, tried only after the primary misses.
-ALT_PATHS = [
-    [84 + HARDENED, HARDENED, HARDENED, 0, 1],
-    [84 + HARDENED, HARDENED, HARDENED, 1, 0],
-    [49 + HARDENED, HARDENED, HARDENED, 0, 0],
-    [44 + HARDENED, HARDENED, HARDENED, 0, 0],
-    [HARDENED, 0, 0],
-    [HARDENED, HARDENED, 0],
-    [0, 0],
+# Derivation paths that a real wallet might use for a bc1q (P2WPKH) address.
+#
+# This list matters more than speed. The announcement tells the winner to "slap
+# the 12 seed words into Electrum", and Electrum's native-segwit wallet derives
+# receive addresses at m/0'/0/i -- NOT the BIP84 m/84'/0'/0'/0/i that most other
+# wallets use. Checking only one path silently declares "no hit" for a seed that
+# is in fact correct, so every candidate is tested against all of these.
+#
+# Paths are grouped by shared prefix so the prefix is derived once per candidate:
+# that is the difference between ~30 point multiplications and ~60.
+PATH_FAMILIES = [
+    # (label, prefix, [(change, index), ...])
+    ("bip84",    [84 + HARDENED, HARDENED, HARDENED],
+     [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0), (1, 1)]),
+    ("electrum", [HARDENED],
+     [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0)]),
+    ("bip49",    [49 + HARDENED, HARDENED, HARDENED], [(0, 0), (0, 1)]),
+    ("bip44",    [44 + HARDENED, HARDENED, HARDENED], [(0, 0), (0, 1)]),
+    ("legacy",   [], [(0, 0), (0, 1)]),
 ]
+
+PRIMARY_PATH = PATH_FAMILIES[0][1] + [0, 0]
+ALT_PATHS = [pf[1] + list(leaf) for pf in PATH_FAMILIES for leaf in pf[2] if
+             pf[1] + list(leaf) != PRIMARY_PATH]
 
 
 def mnemonic_to_seed(mnemonic, passphrase=""):
@@ -230,23 +242,48 @@ def addr_for_path(mnemonic, path, passphrase=""):
 
 
 def check(mnemonic, passphrase=""):
-    """True if this mnemonic controls the target wallet on the primary path."""
-    return addr_for_path(mnemonic, PRIMARY_PATH, passphrase) == TARGET
+    """Return the derivation path that controls the target wallet, or None.
+
+    Tries every path family, sharing the prefix derivation so the extra paths
+    cost point multiplications only, not extra PBKDF2 rounds.
+    """
+    seed = mnemonic_to_seed(mnemonic, passphrase)
+    k, chain = master_from_seed(seed)
+    for label, prefix, leaves in PATH_FAMILIES:
+        kp, cp = derive_path(k, chain, prefix)
+        for change, index in leaves:
+            kk, _ = derive_path(kp, cp, [change, index])
+            if bech32_encode("bc", 0, hash160(_pubkey(kk))) == TARGET:
+                return f"{label}:m/" + "/".join(
+                    str(x - HARDENED) + "'" if x >= HARDENED else str(x)
+                    for x in prefix + [change, index])
+    return None
+
+
+def check_bool(mnemonic, passphrase=""):
+    return check(mnemonic, passphrase) is not None
 
 
 def selftest():
-    """Must reproduce a published BIP84 address, else every negative is void."""
+    """Must reproduce published addresses, else every negative is void.
+
+    Covers both the BIP84 path and the Electrum m/0'/0/i path, because the
+    announcement points at Electrum and a wrong path means silent false negatives.
+    """
     mn = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
     cases = [
         (PRIMARY_PATH, "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"),
-        (ALT_PATHS[0], "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g"),
+        ([84 + HARDENED, HARDENED, HARDENED, 0, 1], "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g"),
+        ([HARDENED, 0, 0], "bc1qgv52mt89gpev6p56huggl970sppqkgftxakv7f"),
     ]
     ok = True
     for path, exp in cases:
         got = addr_for_path(mn, path)
         good = got == exp
         ok &= good
-        print(f"  {'OK  ' if good else 'FAIL'} {got}  expected {exp}")
+        label = "m/" + "/".join(
+            str(x - HARDENED) + "'" if x >= HARDENED else str(x) for x in path)
+        print(f"  {'OK  ' if good else 'FAIL'} {label:<20} {got} (expect {exp})")
     return ok
 
 

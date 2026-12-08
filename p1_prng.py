@@ -215,13 +215,14 @@ def _worker(job):
             # Works no matter how the seed was encrypted (raw, PKCS#1, OAEP).
             checked += 1
             try:
-                if addroracle.check(mn):
+                path = addroracle.check(mn)
+                if path:
                     hits.append((t, None if hide else mn))
                     with open(out_path, "a") as f:
                         if hide:
-                            f.write(f"HIT {scheme_name} {seed_name} address t={t}\n")
+                            f.write(f"HIT {scheme_name} {seed_name} address {path} t={t}\n")
                         else:
-                            f.write(f"HIT {scheme_name} {seed_name} address t={t} {mn}\n")
+                            f.write(f"HIT {scheme_name} {seed_name} address {path} t={t} {mn}\n")
             except Exception:
                 pass
             if checked % 20000 == 0:
