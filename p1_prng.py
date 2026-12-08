@@ -98,6 +98,48 @@ def s_numpy_choice(t):
     return " ".join(rs.choice(WORDLIST, 12))
 
 
+# Seeding by a *string* or *bytes* timestamp is very common in quick scripts
+# (`random.seed(str(time.time()))`), and it produces a completely different
+# stream from seeding by the integer, so these are separate schemes rather
+# than another seed form.
+def s_seed_str(t):
+    r = random.Random(str(t))
+    return " ".join(WORDLIST[r.randrange(2048)] for _ in range(12))
+
+
+def s_seed_str_float(t):
+    r = random.Random(str(float(t)))
+    return " ".join(WORDLIST[r.randrange(2048)] for _ in range(12))
+
+
+def s_seed_bytes(t):
+    r = random.Random(t.to_bytes(8, "big"))
+    return " ".join(WORDLIST[r.randrange(2048)] for _ in range(12))
+
+
+def s_seed_ns(t):
+    r = random.Random(t * 1_000_000_000)
+    return " ".join(WORDLIST[r.randrange(2048)] for _ in range(12))
+
+
+def s_seed_tuple(t):
+    r = random.Random((t,))
+    return " ".join(WORDLIST[r.randrange(2048)] for _ in range(12))
+
+
+def s_seed_hex(t):
+    r = random.Random(hex(t))
+    return " ".join(WORDLIST[r.randrange(2048)] for _ in range(12))
+
+
+def s_urandom_shuffle(t):
+    """random.shuffle seeded by time, on a fresh copy of the wordlist."""
+    r = random.Random(t)
+    wl = WORDLIST[:]
+    r.shuffle(wl)
+    return " ".join(wl[:12])
+
+
 SCHEMES = [
     ("py_randrange", s_randrange),
     ("py_randint", s_randint),
@@ -108,6 +150,12 @@ SCHEMES = [
     ("py_getrandbits_raw", s_getrandbits_raw),
     ("numpy_randint", s_numpy),
     ("numpy_choice", s_numpy_choice),
+    ("py_seed_str", s_seed_str),
+    ("py_seed_str_float", s_seed_str_float),
+    ("py_seed_bytes", s_seed_bytes),
+    ("py_seed_ns", s_seed_ns),
+    ("py_seed_tuple", s_seed_tuple),
+    ("py_seed_hex", s_seed_hex),
 ]
 SCHEME_FN = {name: fn for name, fn in SCHEMES}
 
