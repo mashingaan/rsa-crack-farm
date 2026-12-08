@@ -122,11 +122,6 @@ def s_seed_ns(t):
     return " ".join(WORDLIST[r.randrange(2048)] for _ in range(12))
 
 
-def s_seed_tuple(t):
-    r = random.Random((t,))
-    return " ".join(WORDLIST[r.randrange(2048)] for _ in range(12))
-
-
 def s_seed_hex(t):
     r = random.Random(hex(int(t)))
     return " ".join(WORDLIST[r.randrange(2048)] for _ in range(12))
@@ -154,7 +149,6 @@ SCHEMES = [
     ("py_seed_str_float", s_seed_str_float),
     ("py_seed_bytes", s_seed_bytes),
     ("py_seed_ns", s_seed_ns),
-    ("py_seed_tuple", s_seed_tuple),
     ("py_seed_hex", s_seed_hex),
 ]
 
