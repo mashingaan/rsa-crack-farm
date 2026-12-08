@@ -96,6 +96,37 @@ jobs:
           tar xzf "seeds/${{ github.event.inputs.chain }}.tgz" -C workdir
           ls workdir | head -8
 
+      - name: requeue workunits orphaned by the previous runner
+        # The snapshot is taken while cado is still running, so it always carries
+        # workunits in status=1 (running) bound to client processes of the *old*
+        # runner. On the new runner those clients never appear, cado counts them
+        # as failures, and the cycle dies early with "Too many failed work units"
+        # (observed: 1h31m instead of 4h). Reset them to queued before starting.
+        run: |
+          python3 - <<'PY'
+          import glob, sqlite3, sys
+          dbs = sorted(glob.glob("workdir/*.db"))
+          if not dbs:
+              print("no workdir db yet (fresh seed) — nothing to requeue")
+              sys.exit(0)
+          for path in dbs:
+              c = sqlite3.connect(path)
+              try:
+                  n = c.execute("select count(*) from workunits where status=1").fetchone()[0]
+                  c.execute("update workunits set status=0, assignedclient=NULL, timeassigned=NULL where status=1")
+                  for t in ("slaves", "slaves_client_pids", "slaves_client_hosts"):
+                      try:
+                          c.execute(f"delete from {t}")
+                      except Exception:
+                          pass
+                  c.commit()
+                  print(f"{path}: requeued {n} stale workunits")
+              except Exception as e:
+                  print(f"{path}: skipped ({e})")
+              finally:
+                  c.close()
+          PY
+
       - name: run cado (timed)
         run: |
           N=$(cat "n_${{ github.event.inputs.chain }}.txt")
