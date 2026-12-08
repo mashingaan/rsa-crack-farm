@@ -1,58 +1,56 @@
 name: p1-scan
 
-# Parallel seed-space scan driven by two independent oracles.
+# Unattended seed-space scan: walks the tier queue in p1_tiers.py, one tier at a
+# time, batch by batch, and advances to the next tier on its own when a tier's
+# items are exhausted.
 #
-# oracle=modexp  : pow(candidate, 65537, N) == C. ~50,000/s per core for the LCG
-#                  family, ~5,000/s for Python's random. Only valid if the
-#                  mnemonic was encrypted raw, with no padding.
-# oracle=address : derive the wallet address from the candidate and compare with
-#                  bc1q9cw6...8qq3. ~773/s per core, but padding-blind and
-#                  definitive: it does not matter whether the seed was encrypted
-#                  raw, PKCS#1 v1.5, or OAEP. This is ground truth.
+# Two oracles, for two different jobs:
+#   modexp  : pow(candidate, 65537, N) == C, ~107 us. Fast enough for millisecond
+#             grids, but only fires if the mnemonic was encrypted with no padding.
+#   address : derive the wallet address across 17 derivation paths, ~3.8 ms.
+#             Slower but padding-blind: it does not matter whether the seed was
+#             encrypted raw, PKCS#1 v1.5 or OAEP. Used where certainty matters.
 #
-# Work is a deterministic list of (scheme, seed form[, encoding]) items, each
-# covering the whole time window. `idx` walks the list, `count` items run in
-# parallel matrix jobs, and the `next` job dispatches the following batch.
+# The mnemonic is never printed: a hit records only (scheme, form, encoding,
+# time, path), which is enough to regenerate the seed offline. These logs are
+# public.
 #
-# The mnemonic is NEVER printed: a hit records only (scheme, form, encoding, t),
-# which is enough to regenerate the seed offline. Logs here are public.
+# All item arithmetic lives in p1_plan.py so that the three jobs below cannot
+# disagree about what has been covered.
 
 on:
   workflow_dispatch:
     inputs:
+      tier:
+        description: "tier index in p1_tiers.py (default 0 = most likely)"
+        default: "0"
       idx:
-        description: "work item index; auto-incremented by the chain"
+        description: "work item index within the tier; auto-incremented"
         default: "0"
       count:
         description: "items per invocation (parallel matrix jobs)"
         default: "18"
-      oracle:
-        description: "modexp (fast, raw encryption only) or address (definitive)"
-        default: "address"
-      only:
-        description: "comma list of scheme names (empty = all)"
-        default: ""
-      forms:
-        description: "comma list of seed forms (empty = all). On a ms grid use int_seconds only"
-        default: ""
-      shards:
-        description: "split each work item's time window into this many jobs (raises core use)"
-        default: "1"
-      budget:
-        description: "per-job wall-clock budget in seconds; refuse to start if the estimate exceeds it"
-        default: "3000"
-      encs:
-        description: "comma list of plaintext encodings (empty = plain for address, plain+entropy16 for modexp)"
-        default: ""
       which:
         description: "W or P (modexp only)"
         default: "W"
       start:
-        description: "window start (unix seconds; pass ms for ms granularity)"
-        default: "1796374253"
+        description: "override window start (empty = from the tier)"
+        default: ""
       end:
-        description: "window end (unix seconds; pass ms for ms granularity)"
-        default: "1796437144"
+        description: "override window end (empty = from the tier)"
+        default: ""
+      oracle:
+        description: "override oracle: modexp or address (empty = from the tier)"
+        default: ""
+      encs:
+        description: "override encodings, comma list (empty = from the tier)"
+        default: ""
+      shards:
+        description: "override shards (empty = from the tier)"
+        default: ""
+      budget:
+        description: "per-job wall-clock budget in seconds"
+        default: "3000"
 
 permissions:
   actions: write
@@ -65,59 +63,81 @@ concurrency:
 jobs:
   plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
       nxt: ${{ steps.gen.outputs.nxt }}
       total: ${{ steps.gen.outputs.total }}
+      tier: ${{ steps.gen.outputs.tier }}
+      tier_name: ${{ steps.gen.outputs.tier_name }}
+      next_tier: ${{ steps.gen.outputs.next_tier }}
+      params: ${{ steps.gen.outputs.params }}
     steps:
       - uses: actions/checkout@v4
-      - name: install deps (plan imports p1_prng, which needs gmpy2)
+
+      - name: pin Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: install deps
         run: python3 -m pip install --quiet gmpy2
+
       - id: gen
         env:
+          TIER: ${{ github.event.inputs.tier || '0' }}
           IDX: ${{ github.event.inputs.idx || '0' }}
           COUNT: ${{ github.event.inputs.count || '18' }}
-          ORACLE: ${{ github.event.inputs.oracle || 'address' }}
-          ONLY: ${{ github.event.inputs.only }}
-          FORMS: ${{ github.event.inputs.forms }}
-          SHARDS: ${{ github.event.inputs.shards || '1' }}
+          START: ${{ github.event.inputs.start }}
+          END: ${{ github.event.inputs.end }}
+          ORACLE: ${{ github.event.inputs.oracle }}
           ENCS: ${{ github.event.inputs.encs }}
+          SHARDS: ${{ github.event.inputs.shards }}
+          BUDGET: ${{ github.event.inputs.budget || '3000' }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os, sys
           sys.path.insert(0, ".")
-          import p1_prng as P
-          only = [s.strip() for s in os.environ.get("ONLY", "").split(",") if s.strip()]
-          schemes = [n for n, _ in P.SCHEMES]
-          if only:
-              schemes = [s for s in schemes if s in only]
-          forms = [n for n, _ in P.SEED_FORMS]
-          want_forms = [s.strip() for s in os.environ.get("FORMS", "").split(",") if s.strip()]
-          if want_forms:
-              forms = [f for f in forms if f in want_forms]
-          # seed64 is PBKDF2 at ~1.15 ms per candidate: fine on a 1-second grid,
-          # 20 hours per process on a millisecond grid. It is opt-in, never a
-          # default, so a fine grid cannot accidentally request it.
-          want_encs = [s.strip() for s in os.environ.get("ENCS", "").split(",") if s.strip()]
-          if want_encs:
-              encs = want_encs
-          else:
-              encs = ["plain"] if os.environ["ORACLE"] == "address" else ["plain", "entropy16"]
-          shards = max(1, int(os.environ.get("SHARDS", "1")))
-          total = len(schemes) * len(forms) * len(encs) * shards
-          idx = int(os.environ["IDX"]); count = int(os.environ["COUNT"])
-          items = [i for i in range(idx, min(idx + count, total))]
-          print("matrix=" + json.dumps(items))
-          print(f"nxt={idx + count}")
-          print(f"total={total}")
-          print(f"schemes_used={','.join(schemes)}")
-          print(f"forms_used={','.join(forms)}")
-          print(f"shards={shards}")
+          import p1_plan as PL
+
+          def csv(v):
+              return [s.strip() for s in (v or "").split(",") if s.strip()]
+
+          overrides = {}
+          if os.environ.get("START"):  overrides["start"] = int(os.environ["START"])
+          if os.environ.get("END"):    overrides["end"] = int(os.environ["END"])
+          if os.environ.get("ORACLE"): overrides["oracle"] = os.environ["ORACLE"]
+          if csv(os.environ.get("ENCS")): overrides["encs"] = csv(os.environ["ENCS"])
+          if os.environ.get("SHARDS"): overrides["shards"] = int(os.environ["SHARDS"])
+
+          tier = int(os.environ["TIER"])
+          res = PL.plan(tier, os.environ["IDX"], os.environ["COUNT"], overrides)
+          if res is None:
+              print("valid=false")
+              sys.exit(f"tier {tier} does not exist")
+          p = res["params"]
+          print("valid=true")
+          print("matrix=" + json.dumps(res["matrix"]))
+          print(f"nxt={res['nxt']}")
+          print(f"total={res['total']}")
+          print(f"tier={tier}")
+          print(f"tier_name={p['name']}")
+          nxt = PL.next_tier(tier)
+          print(f"next_tier={'' if nxt is None else nxt}")
+          # parameters the scan job needs, serialised for the matrix jobs
+          print("params=" + json.dumps({
+              "start": p["start"], "end": p["end"], "oracle": p["oracle"],
+              "only": p["only"], "encs": p["encs"], "shards": p["shards"],
+              "form": p["form"], "budget": p["budget"], "name": p["name"],
+          }))
+          print(f"::notice::tier {tier} ({p['name']}): {res['total']} items, "
+                f"this batch {res['matrix'][0] if res['matrix'] else '-'}"
+                f"..{res['matrix'][-1] if res['matrix'] else '-'}")
           PY
 
   scan:
     needs: plan
+    if: needs.plan.outputs.matrix != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 355
     strategy:
@@ -128,11 +148,6 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: pin Python 3.11 (coincurve wheels exist; 3.14 has none)
-        # The runner's default is Python 3.14, which has no coincurve wheel, so
-        # pip falls back to an sdist whose cffi build fails. The fallback then
-        # uses the OpenSSL backend at 2.96 ms per point multiplication, and with
-        # 17 derivation paths that is ~130 ms per candidate instead of 3.8 ms --
-        # a 34x slowdown that turns a 2-minute item into 35 minutes.
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -140,26 +155,17 @@ jobs:
       - name: install deps
         run: |
           set +e
-          # numpy is required by the numpy_* schemes: without it they returned
-          # None, the worker counted zero candidates, and the coverage guard
-          # failed the job with exit 3. Correct guard, avoidable cause.
           python3 -m pip install --quiet gmpy2 pycryptodome numpy
-          python3 -c "import numpy; print('numpy', numpy.__version__)"
-          # libsecp256k1 is ~4x faster than the fallbacks and that decides how
-          # wide a time window we can sweep. Best effort only: coincurve's cffi
-          # dependency sometimes fails to build from sdist on a fresh runner, so
-          # try wheels first and never let that kill the scan — addroracle falls
-          # back to cryptography, then to its own gmpy2 implementation.
           python3 -m pip install --quiet --only-binary=:all: coincurve
           if ! python3 -c "import coincurve" 2>/dev/null; then
             echo "coincurve wheel unavailable; trying sdist after toolchain upgrade"
             python3 -m pip install --quiet --upgrade pip setuptools wheel
             python3 -m pip install --quiet coincurve
           fi
-          python3 -c "import gmpy2, Crypto; print('base deps OK')"
-          python3 addroracle.py | head -3
-          # Prove every scheme x form can actually run on this runner, so a
-          # missing dependency fails here and not silently mid-scan.
+          python3 -c "import gmpy2, Crypto, numpy; print('deps OK')"
+          python3 addroracle.py | head -4
+          # Prove every scheme can run on this runner: a missing dependency must
+          # fail here, not silently mid-scan with zero coverage.
           python3 - <<'PY'
           import sys
           sys.path.insert(0, ".")
@@ -182,44 +188,16 @@ jobs:
         id: item
         env:
           ITEM: ${{ matrix.item }}
-          ORACLE: ${{ github.event.inputs.oracle || 'address' }}
-          ONLY: ${{ github.event.inputs.only }}
-          FORMS: ${{ github.event.inputs.forms }}
-          SHARDS: ${{ github.event.inputs.shards || '1' }}
-          ENCS: ${{ github.event.inputs.encs }}
-          START: ${{ github.event.inputs.start || '1796374253' }}
-          END: ${{ github.event.inputs.end || '1796437144' }}
+          PARAMS: ${{ needs.plan.outputs.params }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import os, sys
+          import json, os, sys
           sys.path.insert(0, ".")
+          import p1_plan as PL
           import p1_prng as P
-          only = [s.strip() for s in os.environ.get("ONLY", "").split(",") if s.strip()]
-          schemes = [n for n, _ in P.SCHEMES]
-          if only:
-              schemes = [s for s in schemes if s in only]
-          forms = [n for n, _ in P.SEED_FORMS]
-          want_forms = [s.strip() for s in os.environ.get("FORMS", "").split(",") if s.strip()]
-          if want_forms:
-              forms = [f for f in forms if f in want_forms]
-          want_encs = [s.strip() for s in os.environ.get("ENCS", "").split(",") if s.strip()]
-          if want_encs:
-              encs = want_encs
-          else:
-              encs = ["plain"] if os.environ["ORACLE"] == "address" else ["plain", "entropy16"]
-          shards = max(1, int(os.environ.get("SHARDS", "1")))
 
-          base = [(s, f, e) for s in schemes for f in forms for e in encs]
-          start = int(os.environ["START"]); end = int(os.environ["END"])
-          step = max(1, (end - start) // shards)
-
-          items = []
-          for (s, f, e) in base:
-              for k in range(shards):
-                  a = start + k * step
-                  b = end if k == shards - 1 else start + (k + 1) * step
-                  items.append((s, f, e, a, b))
-
+          p = json.loads(os.environ["PARAMS"])
+          items = PL.build_items(p)
           i = int(os.environ["ITEM"])
           if i >= len(items):
               print("valid=false")
@@ -232,6 +210,8 @@ jobs:
               print(f"slice_start={a}")
               print(f"slice_end={b}")
               print(f"scheme_idx={[n for n, _ in P.SCHEMES].index(s)}")
+              print(f"oracle={p['oracle']}")
+              print(f"budget={p['budget']}")
           PY
 
       - name: scan
@@ -241,17 +221,15 @@ jobs:
           SCHEME: ${{ steps.item.outputs.scheme }}
           FORM: ${{ steps.item.outputs.form }}
           ENC: ${{ steps.item.outputs.enc }}
-          ORACLE: ${{ github.event.inputs.oracle || 'address' }}
+          ORACLE: ${{ steps.item.outputs.oracle }}
           WHICH: ${{ github.event.inputs.which || 'W' }}
           START: ${{ steps.item.outputs.slice_start }}
           END: ${{ steps.item.outputs.slice_end }}
           ITEM: ${{ matrix.item }}
-          BUDGET: ${{ github.event.inputs.budget || '3000' }}
+          BUDGET: ${{ steps.item.outputs.budget }}
+          TIER_NAME: ${{ needs.plan.outputs.tier_name }}
         run: |
-          echo "item=$ITEM scheme=$SCHEME ($SCHEME_IDX) form=$FORM enc=$ENC oracle=$ORACLE slice=$START..$END budget=${BUDGET}s"
-          # A non-zero exit from the budget guard is a real failure and must be
-          # visible: an item that quietly scanned 3% of its window is worse than
-          # one that refused to run.
+          echo "tier=$TIER_NAME item=$ITEM scheme=$SCHEME form=$FORM enc=$ENC oracle=$ORACLE slice=$START..$END budget=${BUDGET}s"
           python3 p1_prng.py \
             --scheme "$SCHEME_IDX" \
             --seed-form "$FORM" \
@@ -272,37 +250,48 @@ jobs:
         if: always()
         run: |
           if [ -s "hits_${{ matrix.item }}.txt" ]; then
-            { echo "## HIT — item ${{ matrix.item }}"; echo '```'; cat "hits_${{ matrix.item }}.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            { echo "## HIT — tier ${{ needs.plan.outputs.tier_name }} item ${{ matrix.item }}"
+              echo '```'; cat "hits_${{ matrix.item }}.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "item ${{ matrix.item }}: no hit" >> "$GITHUB_STEP_SUMMARY"
+            echo "tier ${{ needs.plan.outputs.tier_name }} item ${{ matrix.item }}: no hit" >> "$GITHUB_STEP_SUMMARY"
           fi
 
   next:
     needs: [plan, scan]
-    # Only advance on a real success. Dispatching on failure would turn any
-    # broken setup into an infinite loop of failing runs burning the job budget.
+    # Only advance on a real success: dispatching after a failure would loop
+    # forever on a broken setup and burn the job budget.
     if: needs.scan.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: self-dispatch next batch
+      - name: self-dispatch next batch or next tier
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NXT: ${{ needs.plan.outputs.nxt }}
           TOTAL: ${{ needs.plan.outputs.total }}
+          TIER: ${{ needs.plan.outputs.tier }}
+          TIER_NAME: ${{ needs.plan.outputs.tier_name }}
+          NEXT_TIER: ${{ needs.plan.outputs.next_tier }}
         run: |
-          if [ "$NXT" -ge "$TOTAL" ]; then
-            echo "all $TOTAL items covered — chain complete"
-            exit 0
+          set -uo pipefail
+          if [ "$NXT" -lt "$TOTAL" ]; then
+            echo "tier $TIER_NAME: item $NXT of $TOTAL -> next batch"
+            gh workflow run p1-scan.yml --repo "$GITHUB_REPOSITORY" --ref main \
+              -f tier="$TIER" -f idx="$NXT" \
+              -f which="${{ github.event.inputs.which || 'W' }}" \
+              -f budget="${{ github.event.inputs.budget || '3000' }}" \
+              && exit 0
+            echo "batch dispatch failed"
+            exit 1
           fi
-          echo "dispatching idx=$NXT of $TOTAL"
-          gh workflow run p1-scan.yml --repo "$GITHUB_REPOSITORY" --ref main \
-            -f idx="$NXT" -f count=18 \
-            -f oracle="${{ github.event.inputs.oracle || 'address' }}" \
-            -f only="${{ github.event.inputs.only }}" \
-            -f forms="${{ github.event.inputs.forms }}" \
-            -f shards="${{ github.event.inputs.shards || '1' }}" \
-            -f which="${{ github.event.inputs.which || 'W' }}" \
-            -f start="${{ github.event.inputs.start || '1796374253' }}" \
-            -f end="${{ github.event.inputs.end || '1796437144' }}" \
-            || echo "self-dispatch failed"
+          if [ -n "$NEXT_TIER" ]; then
+            echo "tier $TIER_NAME COMPLETE -> starting tier $NEXT_TIER"
+            gh workflow run p1-scan.yml --repo "$GITHUB_REPOSITORY" --ref main \
+              -f tier="$NEXT_TIER" -f idx=0 \
+              -f which="${{ github.event.inputs.which || 'W' }}" \
+              -f budget="${{ github.event.inputs.budget || '3000' }}" \
+              && exit 0
+            echo "tier dispatch failed"
+            exit 1
+          fi
+          echo "tier $TIER_NAME COMPLETE and it was the last tier — queue finished"
