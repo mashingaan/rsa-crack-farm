@@ -1,15 +1,17 @@
 name: p1-scan
 
-# Massive parallel PRNG-space scan, driven by the ciphertext oracle.
+# Parallel seed-space scan driven by two independent oracles.
 #
-# Why this is the only tractable attack: the challenge publishes the public key,
-# so a candidate mnemonic can be tested with one modexp (~107 us) instead of
-# factoring a 2048-bit modulus. That turns "break RSA" into "enumerate a bad
-# seed" — and a bad seed is exactly what a marketing stunt tends to contain.
+# oracle=modexp  : pow(candidate, 65537, N) == C. ~107 us. Only valid if the
+#                  mnemonic was encrypted raw, with no padding.
+# oracle=address : derive the wallet address from the candidate and compare with
+#                  bc1q9cw6...8qq3. ~5.4 ms, but padding-blind and definitive:
+#                  it does not matter whether the seed was encrypted raw,
+#                  PKCS#1 v1.5, or OAEP. This is ground truth.
 #
-# Work is a deterministic list of (scheme, seed form, plaintext encoding) items,
-# each covering the whole time window. One item fits comfortably in one run, so
-# no progress bookkeeping is needed. `idx` walks the list.
+# Work is a deterministic list of (scheme, seed form[, encoding]) items, each
+# covering the whole time window. `idx` walks the list, `count` items run in
+# parallel matrix jobs, and the `next` job dispatches the following batch.
 #
 # The mnemonic is NEVER printed: a hit records only (scheme, form, encoding, t),
 # which is enough to regenerate the seed offline. Logs here are public.
@@ -18,20 +20,23 @@ on:
   workflow_dispatch:
     inputs:
       idx:
-        description: "work item index (0..count-1); auto-incremented by the chain"
+        description: "work item index; auto-incremented by the chain"
         default: "0"
       count:
-        description: "how many items to run per invocation (parallel matrix jobs)"
+        description: "items per invocation (parallel matrix jobs)"
         default: "18"
+      oracle:
+        description: "modexp (fast, raw encryption only) or address (definitive)"
+        default: "address"
       which:
-        description: "W or P"
+        description: "W or P (modexp only)"
         default: "W"
       start:
         description: "window start (unix seconds)"
-        default: "1767225600"
+        default: "1796374253"
       end:
         description: "window end (unix seconds)"
-        default: "1796499166"
+        default: "1796437144"
 
 permissions:
   actions: write
@@ -48,17 +53,29 @@ jobs:
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
       nxt: ${{ steps.gen.outputs.nxt }}
+      total: ${{ steps.gen.outputs.total }}
     steps:
+      - uses: actions/checkout@v4
       - id: gen
         env:
           IDX: ${{ github.event.inputs.idx || '0' }}
           COUNT: ${{ github.event.inputs.count || '18' }}
+          ORACLE: ${{ github.event.inputs.oracle || 'address' }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, os
+          import json, os, sys
+          sys.path.insert(0, ".")
+          import p1_prng as P
+          schemes = len(P.SCHEMES)
+          forms = len(P.SEED_FORMS)
+          oracle = os.environ["ORACLE"]
+          encs = 1 if oracle == "address" else 3
+          total = schemes * forms * encs
           idx = int(os.environ["IDX"]); count = int(os.environ["COUNT"])
-          print("matrix=" + json.dumps(list(range(idx, idx + count))))
+          items = [i for i in range(idx, min(idx + count, total))]
+          print("matrix=" + json.dumps(items))
           print(f"nxt={idx + count}")
+          print(f"total={total}")
           PY
 
   scan:
@@ -74,50 +91,54 @@ jobs:
 
       - name: install deps
         run: |
-          python3 -m pip install --quiet gmpy2 pycryptodome numpy
-          python3 -c "import gmpy2; print('gmpy2', gmpy2.version())"
+          python3 -m pip install --quiet gmpy2 pycryptodome coincurve
+          python3 -c "import gmpy2, coincurve; print('gmpy2', gmpy2.version(), '| coincurve ok')"
+          python3 addroracle.py > /dev/null && echo "address oracle selftest OK"
 
       - name: resolve work item
         id: item
         env:
           ITEM: ${{ matrix.item }}
+          ORACLE: ${{ github.event.inputs.oracle || 'address' }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, os
+          import os, sys
+          sys.path.insert(0, ".")
           import p1_prng as P
-          import oracle
           schemes = [n for n, _ in P.SCHEMES]
           forms = [n for n, _ in P.SEED_FORMS]
-          encs = ["plain", "entropy16", "seed64"]
+          encs = ["plain"] if os.environ["ORACLE"] == "address" else ["plain", "entropy16", "seed64"]
           items = [(s, f, e) for s in schemes for f in forms for e in encs]
           i = int(os.environ["ITEM"])
           if i >= len(items):
-              print("valid=false"); print(f"total={len(items)}")
+              print("valid=false")
           else:
               s, f, e = items[i]
               print("valid=true")
               print(f"scheme={s}")
               print(f"form={f}")
               print(f"enc={e}")
-              print(f"total={len(items)}")
+              print(f"scheme_idx={schemes.index(s)}")
           PY
 
       - name: scan
         if: steps.item.outputs.valid == 'true'
         env:
-          SCHEME: ${{ steps.item.outputs.scheme }}
+          SCHEME_IDX: ${{ steps.item.outputs.scheme_idx }}
           FORM: ${{ steps.item.outputs.form }}
           ENC: ${{ steps.item.outputs.enc }}
+          ORACLE: ${{ github.event.inputs.oracle || 'address' }}
           WHICH: ${{ github.event.inputs.which || 'W' }}
-          START: ${{ github.event.inputs.start || '1767225600' }}
-          END: ${{ github.event.inputs.end || '1796499166' }}
+          START: ${{ github.event.inputs.start || '1796374253' }}
+          END: ${{ github.event.inputs.end || '1796437144' }}
           ITEM: ${{ matrix.item }}
         run: |
-          echo "item=$ITEM scheme=$SCHEME form=$FORM enc=$ENC which=$WHICH window=$START..$END"
+          echo "item=$ITEM scheme_idx=$SCHEME_IDX form=$FORM enc=$ENC oracle=$ORACLE window=$START..$END"
           python3 p1_prng.py \
-            --scheme "$(python3 -c "import p1_prng as P; print([n for n,_ in P.SCHEMES].index('$SCHEME'))")" \
+            --scheme "$SCHEME_IDX" \
             --seed-form "$FORM" \
             --encodings "$ENC" \
+            --oracle "$ORACLE" \
             --which "$WHICH" \
             --start "$START" --end "$END" \
             --workers "$(nproc)" \
@@ -147,15 +168,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NXT: ${{ needs.plan.outputs.nxt }}
+          TOTAL: ${{ needs.plan.outputs.total }}
         run: |
-          # 9 schemes x 4 seed forms x 3 encodings = 108 items per number.
-          if [ "$NXT" -ge 108 ]; then
-            echo "all items covered for this number (nxt=$NXT)"
+          if [ "$NXT" -ge "$TOTAL" ]; then
+            echo "all $TOTAL items covered — chain complete"
             exit 0
           fi
-          echo "dispatching idx=$NXT"
+          echo "dispatching idx=$NXT of $TOTAL"
           gh workflow run p1-scan.yml --repo "$GITHUB_REPOSITORY" --ref main \
-            -f idx="$NXT" -f count=18 -f which="${{ github.event.inputs.which || 'W' }}" \
-            -f start="${{ github.event.inputs.start || '1767225600' }}" \
-            -f end="${{ github.event.inputs.end || '1796499166' }}" \
+            -f idx="$NXT" -f count=18 \
+            -f oracle="${{ github.event.inputs.oracle || 'address' }}" \
+            -f which="${{ github.event.inputs.which || 'W' }}" \
+            -f start="${{ github.event.inputs.start || '1796374253' }}" \
+            -f end="${{ github.event.inputs.end || '1796437144' }}" \
             || echo "self-dispatch failed"

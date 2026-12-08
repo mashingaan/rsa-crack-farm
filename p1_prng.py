@@ -124,10 +124,13 @@ SEED_FN = {name: fn for name, fn in SEED_FORMS}
 
 # ---------------------------------------------------------------- worker
 def _worker(job):
-    scheme_name, seed_name, t0, t1, which, out_path, hide, enc_names = job
+    scheme_name, seed_name, t0, t1, which, out_path, hide, enc_names, oracle_kind = job
     scheme_fn = SCHEME_FN[scheme_name]
     seed_fn = SEED_FN[seed_name]
-    N, C = oracle.KEYS[which]
+    if oracle_kind == "address":
+        import addroracle
+    else:
+        N, C = oracle.KEYS[which]
     E = oracle.E
     encs = [(n, f) for n, f in oracle.ENCODINGS if n in enc_names]
     hits = []
@@ -140,6 +143,25 @@ def _worker(job):
             continue
         if mn is None:
             return (scheme_name, seed_name, 0, [])
+        if oracle_kind == "address":
+            # Padding-blind ground truth: derive the wallet address and compare.
+            # Works no matter how the seed was encrypted (raw, PKCS#1, OAEP).
+            checked += 1
+            try:
+                if addroracle.check(mn):
+                    hits.append((t, None if hide else mn))
+                    with open(out_path, "a") as f:
+                        if hide:
+                            f.write(f"HIT {scheme_name} {seed_name} address t={t}\n")
+                        else:
+                            f.write(f"HIT {scheme_name} {seed_name} address t={t} {mn}\n")
+            except Exception:
+                pass
+            if checked % 20000 == 0:
+                el = time.time() - t_start
+                print(f"  [{scheme_name}/{seed_name}] t={t} checked={checked:,} "
+                      f"({checked/el:,.0f}/s)", flush=True)
+            continue
         for enc_name, enc_fn in encs:
             try:
                 m = int.from_bytes(enc_fn(mn), "big")
@@ -178,6 +200,9 @@ def main():
                     help="never write the mnemonic to the hit file/log (for public CI logs)")
     ap.add_argument("--encodings", default="plain",
                     help="comma list of oracle.ENCODINGS names, e.g. plain,entropy16,seed64")
+    ap.add_argument("--oracle", default="modexp", choices=["modexp", "address"],
+                    help="modexp: pow(m,e,N)==C (fast, needs raw encryption); "
+                         "address: derive the wallet address (slower, padding-blind, definitive)")
     args = ap.parse_args()
 
     if args.list:
@@ -198,8 +223,9 @@ def main():
     print(f"target={args.which} window={args.start}..{args.end} ({span:,} s)")
     print(f"schemes={[n for n, _ in sel]} forms={[n for n, _ in forms]}")
     print(f"workers={args.workers}  work={span*len(sel)*len(forms):,} candidates")
-    est = span * len(sel) * len(forms) / (9000 * args.workers)
-    print(f"rough ETA: {est/60:.1f} min at 9000/s/core")
+    rate = 186.0 if args.oracle == "address" else 9000.0
+    est = span * len(sel) * len(forms) / (rate * args.workers)
+    print(f"rough ETA: {est/60:.1f} min at {rate:,.0f}/s/core (oracle={args.oracle})")
 
     jobs = []
     for scheme_name, _ in sel:
@@ -211,7 +237,7 @@ def main():
                 a = args.start + k * step
                 b = args.end if k == n - 1 else args.start + (k + 1) * step
                 jobs.append((scheme_name, seed_name, a, b, args.which, args.out,
-                             args.no_mnemonic, enc_names))
+                             args.no_mnemonic, enc_names, args.oracle))
 
     total = 0
     found = []
