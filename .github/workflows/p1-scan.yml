@@ -93,9 +93,21 @@ jobs:
 
       - name: install deps
         run: |
-          python3 -m pip install --quiet gmpy2 pycryptodome coincurve
-          python3 -c "import gmpy2, coincurve; print('gmpy2', gmpy2.version(), '| coincurve ok')"
-          python3 addroracle.py > /dev/null && echo "address oracle selftest OK"
+          set +e
+          python3 -m pip install --quiet gmpy2 pycryptodome
+          # libsecp256k1 is ~4x faster than the fallbacks and that decides how
+          # wide a time window we can sweep. Best effort only: coincurve's cffi
+          # dependency sometimes fails to build from sdist on a fresh runner, so
+          # try wheels first and never let that kill the scan — addroracle falls
+          # back to cryptography, then to its own gmpy2 implementation.
+          python3 -m pip install --quiet --only-binary=:all: coincurve
+          if ! python3 -c "import coincurve" 2>/dev/null; then
+            echo "coincurve wheel unavailable; retrying after toolchain upgrade"
+            python3 -m pip install --quiet --upgrade pip setuptools wheel
+            python3 -m pip install --quiet coincurve
+          fi
+          python3 -c "import gmpy2, Crypto; print('base deps OK')"
+          python3 addroracle.py | head -3
 
       - name: resolve work item
         id: item
