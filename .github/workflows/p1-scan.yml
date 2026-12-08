@@ -127,6 +127,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: pin Python 3.11 (coincurve wheels exist; 3.14 has none)
+        # The runner's default is Python 3.14, which has no coincurve wheel, so
+        # pip falls back to an sdist whose cffi build fails. The fallback then
+        # uses the OpenSSL backend at 2.96 ms per point multiplication, and with
+        # 17 derivation paths that is ~130 ms per candidate instead of 3.8 ms --
+        # a 34x slowdown that turns a 2-minute item into 35 minutes.
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: install deps
         run: |
           set +e
