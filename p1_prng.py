@@ -157,6 +157,18 @@ SCHEMES = [
     ("py_seed_tuple", s_seed_tuple),
     ("py_seed_hex", s_seed_hex),
 ]
+
+# Web-stack generators. A challenge script from a VPN company is at least as
+# likely to be PHP or Node as Python, and each generator yields a completely
+# different sequence from the same timestamp. The LCG family is also ~10x
+# cheaper than Python's random, which is what makes millisecond-granularity
+# sweeps affordable.
+try:
+    import prng_web
+    SCHEMES += list(prng_web.SCHEMES)
+except Exception as _e:  # pragma: no cover
+    print(f"warning: prng_web unavailable ({_e}); web PRNGs not covered", flush=True)
+
 SCHEME_FN = {name: fn for name, fn in SCHEMES}
 
 # Seeding variants applied to the integer timestamp. Kept as a name->function
@@ -251,6 +263,8 @@ def main():
     ap.add_argument("--oracle", default="modexp", choices=["modexp", "address"],
                     help="modexp: pow(m,e,N)==C (fast, needs raw encryption); "
                          "address: derive the wallet address (slower, padding-blind, definitive)")
+    ap.add_argument("--only", default="",
+                    help="comma list of scheme names to run (default: all)")
     args = ap.parse_args()
 
     if args.list:
@@ -260,6 +274,13 @@ def main():
         return
 
     sel = SCHEMES if args.scheme == "all" else [SCHEMES[int(args.scheme)]]
+    if args.only:
+        want = [s.strip() for s in args.only.split(",") if s.strip()]
+        known = {n for n, _ in SCHEMES}
+        bad = [w for w in want if w not in known]
+        if bad:
+            sys.exit(f"unknown schemes {bad}")
+        sel = [(n, f) for n, f in SCHEMES if n in want]
     forms = SEED_FORMS if args.seed_form == "all" else [f for f in SEED_FORMS if f[0] == args.seed_form]
     enc_names = [e.strip() for e in args.encodings.split(",") if e.strip()]
     known = {n for n, _ in oracle.ENCODINGS}

@@ -2,12 +2,13 @@ name: p1-scan
 
 # Parallel seed-space scan driven by two independent oracles.
 #
-# oracle=modexp  : pow(candidate, 65537, N) == C. ~107 us. Only valid if the
+# oracle=modexp  : pow(candidate, 65537, N) == C. ~50,000/s per core for the LCG
+#                  family, ~5,000/s for Python's random. Only valid if the
 #                  mnemonic was encrypted raw, with no padding.
 # oracle=address : derive the wallet address from the candidate and compare with
-#                  bc1q9cw6...8qq3. ~5.4 ms, but padding-blind and definitive:
-#                  it does not matter whether the seed was encrypted raw,
-#                  PKCS#1 v1.5, or OAEP. This is ground truth.
+#                  bc1q9cw6...8qq3. ~773/s per core, but padding-blind and
+#                  definitive: it does not matter whether the seed was encrypted
+#                  raw, PKCS#1 v1.5, or OAEP. This is ground truth.
 #
 # Work is a deterministic list of (scheme, seed form[, encoding]) items, each
 # covering the whole time window. `idx` walks the list, `count` items run in
@@ -28,14 +29,17 @@ on:
       oracle:
         description: "modexp (fast, raw encryption only) or address (definitive)"
         default: "address"
+      only:
+        description: "comma list of scheme names (empty = all)"
+        default: ""
       which:
         description: "W or P (modexp only)"
         default: "W"
       start:
-        description: "window start (unix seconds)"
+        description: "window start (unix seconds; pass ms for ms granularity)"
         default: "1796374253"
       end:
-        description: "window end (unix seconds)"
+        description: "window end (unix seconds; pass ms for ms granularity)"
         default: "1796437144"
 
 permissions:
@@ -63,21 +67,25 @@ jobs:
           IDX: ${{ github.event.inputs.idx || '0' }}
           COUNT: ${{ github.event.inputs.count || '18' }}
           ORACLE: ${{ github.event.inputs.oracle || 'address' }}
+          ONLY: ${{ github.event.inputs.only }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os, sys
           sys.path.insert(0, ".")
           import p1_prng as P
-          schemes = len(P.SCHEMES)
-          forms = len(P.SEED_FORMS)
-          oracle = os.environ["ORACLE"]
-          encs = 1 if oracle == "address" else 3
-          total = schemes * forms * encs
+          only = [s.strip() for s in os.environ.get("ONLY", "").split(",") if s.strip()]
+          schemes = [n for n, _ in P.SCHEMES]
+          if only:
+              schemes = [s for s in schemes if s in only]
+          forms = [n for n, _ in P.SEED_FORMS]
+          encs = 1 if os.environ["ORACLE"] == "address" else 3
+          total = len(schemes) * len(forms) * encs
           idx = int(os.environ["IDX"]); count = int(os.environ["COUNT"])
           items = [i for i in range(idx, min(idx + count, total))]
           print("matrix=" + json.dumps(items))
           print(f"nxt={idx + count}")
           print(f"total={total}")
+          print(f"schemes_used={','.join(schemes)}")
           PY
 
   scan:
@@ -102,7 +110,7 @@ jobs:
           # back to cryptography, then to its own gmpy2 implementation.
           python3 -m pip install --quiet --only-binary=:all: coincurve
           if ! python3 -c "import coincurve" 2>/dev/null; then
-            echo "coincurve wheel unavailable; retrying after toolchain upgrade"
+            echo "coincurve wheel unavailable; trying sdist after toolchain upgrade"
             python3 -m pip install --quiet --upgrade pip setuptools wheel
             python3 -m pip install --quiet coincurve
           fi
@@ -114,12 +122,16 @@ jobs:
         env:
           ITEM: ${{ matrix.item }}
           ORACLE: ${{ github.event.inputs.oracle || 'address' }}
+          ONLY: ${{ github.event.inputs.only }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import os, sys
           sys.path.insert(0, ".")
           import p1_prng as P
+          only = [s.strip() for s in os.environ.get("ONLY", "").split(",") if s.strip()]
           schemes = [n for n, _ in P.SCHEMES]
+          if only:
+              schemes = [s for s in schemes if s in only]
           forms = [n for n, _ in P.SEED_FORMS]
           encs = ["plain"] if os.environ["ORACLE"] == "address" else ["plain", "entropy16", "seed64"]
           items = [(s, f, e) for s in schemes for f in forms for e in encs]
@@ -132,13 +144,14 @@ jobs:
               print(f"scheme={s}")
               print(f"form={f}")
               print(f"enc={e}")
-              print(f"scheme_idx={schemes.index(s)}")
+              print(f"scheme_idx={[n for n, _ in P.SCHEMES].index(s)}")
           PY
 
       - name: scan
         if: steps.item.outputs.valid == 'true'
         env:
           SCHEME_IDX: ${{ steps.item.outputs.scheme_idx }}
+          SCHEME: ${{ steps.item.outputs.scheme }}
           FORM: ${{ steps.item.outputs.form }}
           ENC: ${{ steps.item.outputs.enc }}
           ORACLE: ${{ github.event.inputs.oracle || 'address' }}
@@ -147,7 +160,7 @@ jobs:
           END: ${{ github.event.inputs.end || '1796437144' }}
           ITEM: ${{ matrix.item }}
         run: |
-          echo "item=$ITEM scheme_idx=$SCHEME_IDX form=$FORM enc=$ENC oracle=$ORACLE window=$START..$END"
+          echo "item=$ITEM scheme=$SCHEME ($SCHEME_IDX) form=$FORM enc=$ENC oracle=$ORACLE window=$START..$END"
           python3 p1_prng.py \
             --scheme "$SCHEME_IDX" \
             --seed-form "$FORM" \
@@ -194,6 +207,7 @@ jobs:
           gh workflow run p1-scan.yml --repo "$GITHUB_REPOSITORY" --ref main \
             -f idx="$NXT" -f count=18 \
             -f oracle="${{ github.event.inputs.oracle || 'address' }}" \
+            -f only="${{ github.event.inputs.only }}" \
             -f which="${{ github.event.inputs.which || 'W' }}" \
             -f start="${{ github.event.inputs.start || '1796374253' }}" \
             -f end="${{ github.event.inputs.end || '1796437144' }}" \
