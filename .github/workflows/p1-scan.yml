@@ -56,6 +56,8 @@ jobs:
       total: ${{ steps.gen.outputs.total }}
     steps:
       - uses: actions/checkout@v4
+      - name: install deps (plan imports p1_prng, which needs gmpy2)
+        run: python3 -m pip install --quiet gmpy2
       - id: gen
         env:
           IDX: ${{ github.event.inputs.idx || '0' }}
@@ -160,7 +162,9 @@ jobs:
 
   next:
     needs: [plan, scan]
-    if: always() && needs.scan.result != 'cancelled'
+    # Only advance on a real success. Dispatching on failure would turn any
+    # broken setup into an infinite loop of failing runs burning the job budget.
+    if: needs.scan.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
