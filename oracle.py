@@ -70,6 +70,11 @@ ENCODINGS = (
     ("nul", lambda s: s.encode() + b"\x00"),
     ("dashes", lambda s: s.replace(" ", "-").encode()),
     ("commas", lambda s: s.replace(" ", ",").encode()),
+    # "\n".join(words) is a very common way to render a mnemonic in a script,
+    # and it is a different plaintext from "words\n" (the 'nl' entry above).
+    ("nl_join", lambda s: "\n".join(s.split()).encode()),
+    ("csv_space", lambda s: ", ".join(s.split()).encode()),
+    ("upper", lambda s: s.upper().encode()),
     ("entropy16", _entropy_bytes),
     ("seed64", _seed_bytes),
 )
