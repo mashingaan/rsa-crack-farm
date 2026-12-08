@@ -1,0 +1,120 @@
+﻿name: farm-chain
+
+# Self-dispatching ECM farm driver. Replaces cron: `schedule` never fires in this
+# repo (0 schedule-event runs since the repo was created), while self-dispatch is
+# proven вЂ” cado-chain ran all night on it. Each tick: top up the farm, sleep,
+# re-dispatch itself. Depth-capped so a mistake cannot run forever.
+#
+# Ladder = only empirically validated rungs (see morning_notes.md):
+#   pp1 is pinned at B1=1e9: B1>=2e9 dies with exit 143 on the free runner (0/4).
+#   curves<=2 for B1>=5e8 so a run stays inside the 355-min job cap.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tick:
+        description: "tick counter (self-incrementing; do not set by hand except to restart)"
+        default: "1"
+      max_ticks:
+        description: "stop self-dispatching after this many ticks (~20 min each)"
+        default: "300"
+      target:
+        description: "keep at most this many ecm runs in progress+queued"
+        default: "10"
+      sleep_min:
+        description: "minutes to sleep between top-up and re-dispatch"
+        default: "20"
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: farm-chain
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: top up the farm
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TICK: ${{ github.event.inputs.tick || '1' }}
+          TARGET: ${{ github.event.inputs.target || '10' }}
+        run: |
+          set -uo pipefail
+
+          # One reliable API call: count every ecm-farm run that is not completed.
+          busy=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=100" \
+                   --jq '[.workflow_runs[] | select(.name=="ecm-farm" and .status!="completed")] | length' \
+                   2>/dev/null || echo 0)
+          echo "tick=$TICK busy=$busy target=$TARGET"
+          if [ "${busy:-0}" -ge "$TARGET" ]; then
+            echo "farm at/over target вЂ” no top-up"
+            exit 0
+          fi
+
+          # rung ladder: nfile | b1 | b2 | mode | curves | jobs
+          PLAN=(
+            "n_w.txt 100000000 100000000000 ecm 4 1,2"
+            "n_p.txt 100000000 100000000000 ecm 4 1,2"
+            "n_w.txt 200000000 500000000000 ecm 4 1,2"
+            "n_p.txt 200000000 500000000000 ecm 4 1,2"
+            "n_w.txt 500000000 1000000000000 ecm 2 1,2"
+            "n_p.txt 500000000 1000000000000 ecm 2 1,2"
+            "n_w.txt 700000000 1000000000000 ecm 2 1"
+            "n_p.txt 700000000 1000000000000 ecm 2 1"
+            "n_w.txt 1000000000 1000000000000 ecm 1 1"
+            "n_p.txt 1000000000 1000000000000 ecm 1 1"
+            "n_w.txt 1000000000 1000000000000 pp1 1 1"
+            "n_p.txt 1000000000 1000000000000 pp1 1 1"
+          )
+          n=${#PLAN[@]}
+
+          # Rotate the starting rung by tick so every rung gets exercised, and
+          # walk forward until the farm is full.
+          idx=$(( (TICK * 5) % n ))
+          while [ "$busy" -lt "$TARGET" ]; do
+            read -r nf b1 b2 mode curves jobs <<< "${PLAN[$(( idx % n ))]}"
+            seed=$(( TICK * 1000 + idx % n ))
+            echo "dispatch rung=$(( idx % n )) seed=$seed n=$nf b1=$b1 b2=$b2 mode=$mode curves=$curves jobs=$jobs"
+            if gh workflow run ecm.yml --repo "$GITHUB_REPOSITORY" --ref main \
+                 -f seed="$seed" -f nfile="$nf" -f b1="$b1" -f b2="$b2" \
+                 -f mode="$mode" -f curves="$curves" -f jobs="$jobs"; then
+              busy=$(( busy + 1 ))
+            else
+              echo "  dispatch failed вЂ” stopping this tick"
+              break
+            fi
+            idx=$(( idx + 1 ))
+            sleep 3
+          done
+          echo "== top-up done, busy=$busy =="
+
+      - name: sleep between ticks
+        env:
+          SLEEP_MIN: ${{ github.event.inputs.sleep_min || '20' }}
+        run: |
+          echo "sleeping ${SLEEP_MIN}m before re-dispatch"
+          sleep $(( SLEEP_MIN * 60 ))
+
+      - name: self-dispatch next tick
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TICK: ${{ github.event.inputs.tick || '1' }}
+          MAX_TICKS: ${{ github.event.inputs.max_ticks || '300' }}
+          TARGET: ${{ github.event.inputs.target || '10' }}
+          SLEEP_MIN: ${{ github.event.inputs.sleep_min || '20' }}
+        run: |
+          set -uo pipefail
+          next=$(( TICK + 1 ))
+          if [ "$next" -gt "$MAX_TICKS" ]; then
+            echo "reached max_ticks=$MAX_TICKS вЂ” chain stops here"
+            exit 0
+          fi
+          echo "dispatching tick=$next (of $MAX_TICKS)"
+          gh workflow run farm-chain.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f tick="$next" -f max_ticks="$MAX_TICKS" -f target="$TARGET" -f sleep_min="$SLEEP_MIN" \
+            || echo "self-dispatch failed"
