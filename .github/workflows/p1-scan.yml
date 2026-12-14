@@ -273,7 +273,7 @@ jobs:
     # Run even when the batch failed, so one slow job cannot stall the queue
     # overnight. On failure we retry the same batch (bounded by $RETRY) before
     # giving up; only a real success advances to the next batch or tier.
-    if: !cancelled()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -290,21 +290,37 @@ jobs:
           IDX: ${{ needs.plan.outputs.idx }}
           COUNT: ${{ needs.plan.outputs.count }}
           RETRY: ${{ github.event.inputs.retry || '0' }}
+          WHICH: ${{ github.event.inputs.which || 'W' }}
+          BUDGET: ${{ github.event.inputs.budget || '3000' }}
+          IN_START: ${{ github.event.inputs.start }}
+          IN_END: ${{ github.event.inputs.end }}
+          IN_ORACLE: ${{ github.event.inputs.oracle }}
+          IN_ENCS: ${{ github.event.inputs.encs }}
+          IN_SHARDS: ${{ github.event.inputs.shards }}
         run: |
           set -uo pipefail
           if [ "$PLAN_RESULT" != 'success' ]; then
             echo "plan job failed; stopping the chain for manual review"
             exit 1
           fi
+          # Only forward non-empty tier overrides, so an empty input is treated
+          # as "use the tier default" rather than overriding with nothing.
+          ov=()
+          [ -n "$IN_START" ]  && ov+=(-f "start=$IN_START")
+          [ -n "$IN_END" ]    && ov+=(-f "end=$IN_END")
+          [ -n "$IN_ORACLE" ] && ov+=(-f "oracle=$IN_ORACLE")
+          [ -n "$IN_ENCS" ]   && ov+=(-f "encs=$IN_ENCS")
+          [ -n "$IN_SHARDS" ] && ov+=(-f "shards=$IN_SHARDS")
+          dispatch() {  # dispatch <tier> <idx> [extra -f args...]
+            local t="$1" i="$2"; shift 2
+            gh workflow run p1-scan.yml --repo "$GITHUB_REPOSITORY" --ref main \
+              -f tier="$t" -f idx="$i" -f count="$COUNT" \
+              -f which="$WHICH" -f budget="$BUDGET" "$@" "${ov[@]}"
+          }
           if [ "$SCAN_RESULT" != 'success' ] && [ "$SCAN_RESULT" != 'skipped' ]; then
             if [ "$RETRY" -lt 2 ]; then
               echo "scan $SCAN_RESULT on batch idx=$IDX; retrying the same batch (attempt $((RETRY + 2)) of 3)"
-              gh workflow run p1-scan.yml --repo "$GITHUB_REPOSITORY" --ref main \
-                -f tier="$TIER" -f idx="$IDX" -f count="$COUNT" \
-                -f which="${{ github.event.inputs.which || 'W' }}" \
-                -f budget="${{ github.event.inputs.budget || '3000' }}" \
-                -f retry="$((RETRY + 1))" \
-                && exit 0
+              dispatch "$TIER" "$IDX" -f "retry=$((RETRY + 1))" && exit 0
               echo "retry dispatch failed"
               exit 1
             fi
@@ -313,21 +329,16 @@ jobs:
           fi
           if [ "$NXT" -lt "$TOTAL" ]; then
             echo "tier $TIER_NAME: item $NXT of $TOTAL -> next batch"
-            gh workflow run p1-scan.yml --repo "$GITHUB_REPOSITORY" --ref main \
-              -f tier="$TIER" -f idx="$NXT" -f count="$COUNT" \
-              -f which="${{ github.event.inputs.which || 'W' }}" \
-              -f budget="${{ github.event.inputs.budget || '3000' }}" \
-              && exit 0
+            dispatch "$TIER" "$NXT" && exit 0
             echo "batch dispatch failed"
             exit 1
           fi
           if [ -n "$NEXT_TIER" ]; then
             echo "tier $TIER_NAME COMPLETE -> starting tier $NEXT_TIER"
-            gh workflow run p1-scan.yml --repo "$GITHUB_REPOSITORY" --ref main \
-              -f tier="$NEXT_TIER" -f idx=0 -f count="$COUNT" \
-              -f which="${{ github.event.inputs.which || 'W' }}" \
-              -f budget="${{ github.event.inputs.budget || '3000' }}" \
-              && exit 0
+            # New tier: drop the previous tier's window/oracle overrides, keep
+            # only the operator-level knobs (which/budget) and a fresh retry count.
+            ov=()
+            dispatch "$NEXT_TIER" 0 && exit 0
             echo "tier dispatch failed"
             exit 1
           fi
