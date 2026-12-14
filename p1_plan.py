@@ -111,6 +111,12 @@ ENC_COST = {"plain": 0.1e-6, "nl": 0.1e-6, "crlf": 0.1e-6, "nul": 0.1e-6,
 GEN_COST_DEFAULT = 15e-6      # conservative: slowest affordable generator
 PROCS_PER_JOB = 4
 
+# Safety factor on the offline cost model. Measured on the runner, tier 4 came
+# out at 64.9 min where this model predicted 48.3 -- a 35% underestimate. The
+# model cannot see runner variance, CPU contention or interpreter differences,
+# so it must over-estimate rather than let a job be refused after it starts.
+SAFETY = 1.6
+
 
 def needed_shards(params, procs=PROCS_PER_JOB):
     """How many time slices keep one job inside its wall-clock budget."""
@@ -119,7 +125,7 @@ def needed_shards(params, procs=PROCS_PER_JOB):
         return 1
     span = int(params["end"]) - int(params["start"])
     enc = sum(ENC_COST.get(e, 50e-6) for e in params["encs"])
-    per_cand = GEN_COST_DEFAULT + enc + ORACLE_COST.get(params["oracle"], 1e-3)
+    per_cand = (GEN_COST_DEFAULT + enc + ORACLE_COST.get(params["oracle"], 1e-3)) * SAFETY
     per_point = per_cand / max(1, procs)
     need = int(span * per_point / budget) + 1
     return max(1, need)
