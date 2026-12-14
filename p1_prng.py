@@ -338,11 +338,9 @@ def main():
     # Cost model from measurement, per candidate, in seconds. Guards against the
     # failure that actually happened: an item whose true cost was hours got
     # launched anyway, the runner was reclaimed mid-flight, and the work was
-    # lost with no result and no coverage record.
-    ORACLE_COST = {"modexp": 107e-6, "address": 5.17e-3}
-    ENC_COST = {"plain": 0.1e-6, "nl": 0.1e-6, "crlf": 0.1e-6, "nul": 0.1e-6,
-                "dashes": 0.3e-6, "commas": 0.2e-6,
-                "entropy16": 1.5e-6, "seed64": 1150e-6}
+    # lost with no result and no coverage record. Constants are shared with
+    # p1_plan via p1_cost so shard sizing and this refusal cannot disagree.
+    from p1_cost import ENC_COST, ORACLE_COST
     GEN_COST = {}
     for _n, _f in sel:
         try:

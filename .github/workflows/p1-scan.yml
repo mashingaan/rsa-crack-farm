@@ -51,6 +51,9 @@ on:
       budget:
         description: "per-job wall-clock budget in seconds"
         default: "3000"
+      retry:
+        description: "internal: retries so far on the current batch (set by the next job)"
+        default: "0"
 
 permissions:
   actions: write
@@ -72,6 +75,8 @@ jobs:
       tier_name: ${{ steps.gen.outputs.tier_name }}
       next_tier: ${{ steps.gen.outputs.next_tier }}
       params: ${{ steps.gen.outputs.params }}
+      idx: ${{ steps.gen.outputs.idx }}
+      count: ${{ steps.gen.outputs.count }}
     steps:
       - uses: actions/checkout@v4
 
@@ -122,6 +127,10 @@ jobs:
           print(f"total={res['total']}")
           print(f"tier={tier}")
           print(f"tier_name={p['name']}")
+          # Echo back the batch bounds so the next job can redispatch the same
+          # batch on a retry (it needs idx/count, which plan() clamps internally).
+          print(f"idx={max(0, int(os.environ['IDX']))}")
+          print(f"count={max(1, int(os.environ['COUNT']))}")
           nxt = PL.next_tier(tier)
           print(f"next_tier={'' if nxt is None else nxt}")
           # parameters the scan job needs, serialised for the matrix jobs
@@ -261,26 +270,51 @@ jobs:
 
   next:
     needs: [plan, scan]
-    # Only advance on a real success: dispatching after a failure would loop
-    # forever on a broken setup and burn the job budget.
-    if: needs.scan.result == 'success'
+    # Run even when the batch failed, so one slow job cannot stall the queue
+    # overnight. On failure we retry the same batch (bounded by $RETRY) before
+    # giving up; only a real success advances to the next batch or tier.
+    if: !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: self-dispatch next batch or next tier
+      - name: self-dispatch next batch, retry, or next tier
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          SCAN_RESULT: ${{ needs.scan.result }}
           NXT: ${{ needs.plan.outputs.nxt }}
           TOTAL: ${{ needs.plan.outputs.total }}
           TIER: ${{ needs.plan.outputs.tier }}
           TIER_NAME: ${{ needs.plan.outputs.tier_name }}
           NEXT_TIER: ${{ needs.plan.outputs.next_tier }}
+          IDX: ${{ needs.plan.outputs.idx }}
+          COUNT: ${{ needs.plan.outputs.count }}
+          RETRY: ${{ github.event.inputs.retry || '0' }}
         run: |
           set -uo pipefail
+          if [ "$PLAN_RESULT" != 'success' ]; then
+            echo "plan job failed; stopping the chain for manual review"
+            exit 1
+          fi
+          if [ "$SCAN_RESULT" != 'success' ] && [ "$SCAN_RESULT" != 'skipped' ]; then
+            if [ "$RETRY" -lt 2 ]; then
+              echo "scan $SCAN_RESULT on batch idx=$IDX; retrying the same batch (attempt $((RETRY + 2)) of 3)"
+              gh workflow run p1-scan.yml --repo "$GITHUB_REPOSITORY" --ref main \
+                -f tier="$TIER" -f idx="$IDX" -f count="$COUNT" \
+                -f which="${{ github.event.inputs.which || 'W' }}" \
+                -f budget="${{ github.event.inputs.budget || '3000' }}" \
+                -f retry="$((RETRY + 1))" \
+                && exit 0
+              echo "retry dispatch failed"
+              exit 1
+            fi
+            echo "batch idx=$IDX failed 3 times; stopping the chain for manual review"
+            exit 1
+          fi
           if [ "$NXT" -lt "$TOTAL" ]; then
             echo "tier $TIER_NAME: item $NXT of $TOTAL -> next batch"
             gh workflow run p1-scan.yml --repo "$GITHUB_REPOSITORY" --ref main \
-              -f tier="$TIER" -f idx="$NXT" \
+              -f tier="$TIER" -f idx="$NXT" -f count="$COUNT" \
               -f which="${{ github.event.inputs.which || 'W' }}" \
               -f budget="${{ github.event.inputs.budget || '3000' }}" \
               && exit 0
@@ -290,7 +324,7 @@ jobs:
           if [ -n "$NEXT_TIER" ]; then
             echo "tier $TIER_NAME COMPLETE -> starting tier $NEXT_TIER"
             gh workflow run p1-scan.yml --repo "$GITHUB_REPOSITORY" --ref main \
-              -f tier="$NEXT_TIER" -f idx=0 \
+              -f tier="$NEXT_TIER" -f idx=0 -f count="$COUNT" \
               -f which="${{ github.event.inputs.which || 'W' }}" \
               -f budget="${{ github.event.inputs.budget || '3000' }}" \
               && exit 0

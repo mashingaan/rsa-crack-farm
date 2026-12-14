@@ -100,22 +100,12 @@ def build_items(params):
     return items
 
 
-# Cost model, per candidate, in seconds. Measured, not guessed: the modexp is
-# ~107 us, the address oracle ~3.8 ms across 17 paths, and the priciest
-# encodings are PBKDF2 (seed64) and the entropy conversion.
-ORACLE_COST = {"modexp": 107e-6, "address": 3.84e-3}
-ENC_COST = {"plain": 0.1e-6, "nl": 0.1e-6, "crlf": 0.1e-6, "nul": 0.1e-6,
-            "dashes": 0.3e-6, "commas": 0.2e-6, "nl_join": 0.3e-6,
-            "csv_space": 0.3e-6, "upper": 0.3e-6,
-            "entropy16": 1.5e-6, "seed64": 1150e-6}
-GEN_COST_DEFAULT = 15e-6      # conservative: slowest affordable generator
-PROCS_PER_JOB = 4
+# Cost model constants live in p1_cost.py so p1_prng's pre-flight refusal and
+# this module's shard sizing cannot disagree (p1_prng cannot import us: we
+# import it).
+from p1_cost import ENC_COST, GEN_COST_DEFAULT, ORACLE_COST, SAFETY
 
-# Safety factor on the offline cost model. Measured on the runner, tier 4 came
-# out at 64.9 min where this model predicted 48.3 -- a 35% underestimate. The
-# model cannot see runner variance, CPU contention or interpreter differences,
-# so it must over-estimate rather than let a job be refused after it starts.
-SAFETY = 1.6
+PROCS_PER_JOB = 4
 
 
 def needed_shards(params, procs=PROCS_PER_JOB):
